@@ -171,7 +171,7 @@ export async function makeGeoWorld(scene, physics, region) {
   const broadNear = broadleafGeometry(seeded(), 11, 6), broadFar = broadleafGeometry(seeded(), 5, 4)
   const leaves = new T.MeshStandardNodeMaterial({ map: leafTexture(), alphaTest: 0.36, side: T.DoubleSide, vertexColors: true, roughness: 0.88 })
   const TREE_LOD = 420
-  const trunk = new T.CylinderGeometry(0.45, 1, 1, 6), broadTrunk = broadTrunkGeometry()
+  const trunk = new T.CylinderGeometry(0.1, 1, 1, 6), broadTrunk = broadTrunkGeometry()
   // Tapered concrete distribution pole (base at y = 0, unit height) and a steel crossarm.
   const poleShaft = new T.CylinderGeometry(0.1, 0.15, 1, 6).translate(0, 0.5, 0)
   const poleArm = new T.BoxGeometry(1.5, 0.08, 0.08)
@@ -463,7 +463,7 @@ export async function makeGeoWorld(scene, physics, region) {
           d.position.set(x, y + tall * 0.28, z); d.scale.set(tall * 0.036, tall * 0.56, tall * 0.036); d.updateMatrix()
           trunksFar.setMatrixAt(k, d.matrix)
         } else {
-          d.position.set(x, y + tall * 0.32, z); d.scale.set(tall * 0.026, tall * 0.66, tall * 0.026); d.updateMatrix()
+          d.position.set(x, y + tall * 0.38, z); d.scale.set(tall * 0.026, tall * 0.78, tall * 0.026); d.updateMatrix()
           trunks.setMatrixAt(k, d.matrix)
         }
         const v = 0.48 + r * 0.28

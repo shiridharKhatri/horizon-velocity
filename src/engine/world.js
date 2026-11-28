@@ -1,7 +1,7 @@
 import * as T from 'three/webgpu'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 import RAPIER from '@dimforge/rapier3d-compat'
-import { pineGeometry, needleMaterial, terrainMaterial } from './nature.js'
+import { pineGeometry, needleMaterial, terrainMaterial, barkMaterial } from './nature.js'
 
 const knots = [[0,0],[0,90],[36,180],[130,237],[165,318],[267,345],[344,252],[297,155],[357,53],[321,-55],[221,-91],[130,-155],[52,-149],[0,-68]]
 const elevation = (x,z) => 6*Math.sin(x/160)+4*Math.sin(z/110)
@@ -200,16 +200,16 @@ export async function makeWorld(scene, physics){
   const cx=Math.floor(x/110),cz=Math.floor(z/110),key=cx+","+cz
   if(!forest.has(key))forest.set(key,{x:(cx+.5)*110,z:(cz+.5)*110,trunks:[],crowns:[],tints:[]})
   const {trunks,crowns,tints}=forest.get(key)
-  trunks.push([x,y+h*.27,z,h*.026,h*.56,h*.026,yaw])
+  trunks.push([x,y+h*.38,z,h*.026,h*.78,h*.026,yaw])
   // Solid trunk: a car stops against a tree instead of passing through it.
   collider(RAPIER.ColliderDesc.cylinder(h*.3,Math.max(.2,h*.028)).setTranslation(x,y+h*.3,z).setFriction(.6),'wood')
   const spread=.85+rand()*.3
   crowns.push([x,y,z,h*spread,h,h*spread,yaw])
   tints.push(.5+rand()*.3)
  }
- const trunkGeometry=new T.CylinderGeometry(.5,1,1,7),bark=new T.MeshStandardMaterial({color:0x3f342b,roughness:.95})
+ const trunkGeometry=new T.CylinderGeometry(.1,1,1,7),bark=barkMaterial()
  const foliage=pineGeometry(rand)
- const needles=needleMaterial(texture('vegetation/twig.jpg',true),texture('vegetation/twig-alpha.png'),0xffffff)
+ const needles=needleMaterial(texture('vegetation/twig.jpg',true),texture('vegetation/twig-alpha.png'),0xffffff,0)
  const tint=new T.Color()
  for(const cell of forest.values()){
   const crowns=instances(foliage,needles,cell.crowns)
@@ -236,7 +236,7 @@ export async function makeWorld(scene, physics){
  }
  const stoneGeo=new T.IcosahedronGeometry(1,0)
  instances(stoneGeo,new T.MeshStandardMaterial({map:rock,color:0xaca995,roughness:1,flatShading:true}),boulders)
- instances(foliage,needleMaterial(needles.map,needles.alphaMap,0x9aa070,.03),verge)
+ instances(foliage,needleMaterial(needles.map,needles.alphaMap,0x9aa070,0),verge)
  const sky=await new HDRLoader().loadAsync('/assets/hdri/sky.hdr').catch(()=>null)
  if(sky){sky.mapping=T.EquirectangularReflectionMapping;scene.environment=sky;scene.background=sky;scene.backgroundIntensity=.85;scene.environmentIntensity=.9;textures.push(sky)}
  else scene.background=new T.Color(0xb2c5cf)
