@@ -156,12 +156,12 @@ export async function makeWorld(scene, physics){
  for(let i=0;i<route.length-1;i+=2){
   for(const side of [-1,1]){
    const a=section(i,side*6.7), b=section((i+2)%(route.length-1),side*6.7)
-   if(i%8===0)markers.push([a[0],a[1]+.46,a[2],.14,.95,.18])
+   if(i%8===0)markers.push([a[0],a[1]+.3,a[2],.14,1.25,.18])
    if(i<65||i>154&&i<267){
     if(side<0)continue
     const dx=b[0]-a[0],dz=b[2]-a[2], angle=Math.atan2(dx,dz), distance=Math.hypot(dx,dz)
     const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2+.64,z=(a[2]+b[2])/2
-    posts.push([a[0],a[1]+.35,a[2],.12,.8,.14])
+    posts.push([a[0],a[1]+.22,a[2],.12,1.05,.14])
     rails.push([x,y,z,.15,.26,distance+.03,angle])
     collider(RAPIER.ColliderDesc.cuboid(.1,.4,distance/2).setTranslation(x,y-.12,z).setRotation({x:0,y:Math.sin(angle/2),z:0,w:Math.cos(angle/2)}),'metal')
    }
