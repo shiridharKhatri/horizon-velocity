@@ -60,13 +60,19 @@ export function createEffects(scene) {
   sparkMaterial.colorNode = vec3(9, 4.2, 1.1) // HDR orange: brighter than white so bloom glows
   const debrisMaterial = new T.MeshStandardMaterial({ color: 0x1b1d1f, roughness: 0.55, metalness: 0.4 })
   const glassMaterial = new T.MeshPhysicalMaterial({ color: 0xc9d7dc, roughness: 0.05, transmission: 0, transparent: true, opacity: 0.75, metalness: 0.1 })
+  const dustMaterial = new T.MeshBasicMaterial({color: 0x968875, transparent: true, opacity: .28, depthWrite: false})
+  const sprayMaterial = new T.MeshBasicMaterial({color: 0xbfcacc, transparent: true, opacity: .36, depthWrite: false})
+  const fleck = new T.IcosahedronGeometry(1, 0)
+  const dust = pool(scene, fleck, dustMaterial, 64, {drag: 2, bounce: .06})
+  const spray = pool(scene, fleck, sprayMaterial, 48, {drag: 1.2, bounce: .12})
   const spark = new T.BoxGeometry(0.018, 0.018, 0.06)
   const chunk = new T.BoxGeometry(1, 0.35, 0.7)
   const shard = new T.TetrahedronGeometry(1)
   const sparks = pool(scene, spark, sparkMaterial, 260, { drag: 1.5, bounce: 0.4 })
   const debris = pool(scene, chunk, debrisMaterial, 90, { drag: 0.3, bounce: 0.25, spin: 14 })
   const glass = pool(scene, shard, glassMaterial, 120, { drag: 0.4, bounce: 0.2, spin: 20 })
-  const at = new T.Vector3(), vel = new T.Vector3()
+  const at = new T.Vector3(), vel = new T.Vector3(), base = new T.Vector3()
+  let surfaceTime = 0
 
   function burst(target, count, origin, base, spread, up, life, scale, stretch) {
     for (let i = 0; i < count; i++) {
@@ -77,28 +83,39 @@ export function createEffects(scene) {
   }
 
   return {
-    /** Metal-on-object impact. carVelocity is the car's velocity in m/s. */
-    impact(point, carVelocity, severity) {
-      const n = Math.min(80, Math.round(severity * 5))
-      vel.copy(carVelocity).multiplyScalar(0.35)
-      burst(sparks, n, point, vel.clone(), 7, 5, 0.7, 1, 0.05)
-      if (severity > 5) burst(debris, Math.min(14, Math.round(severity * 0.8)), point, vel.clone(), 4, 4, 4, 0.08, 0)
+    impact(point, carVelocity, severity, material = 'metal') {
+      base.copy(carVelocity).multiplyScalar(0.22)
+      if (/metal|rail|vehicle|fence/.test(material) && severity > 4)
+        burst(sparks, Math.min(18, Math.round(severity)), point, base, 4, 3, .3, .65, .035)
+      if (/stone|ground|rock|concrete|building|gravel|dirt|wood|tree/.test(material))
+        burst(dust, Math.min(12, Math.ceil(severity)), point, base, 2, 2, .6, .055, 0)
+      if (severity > 5) burst(debris, Math.min(8, Math.round(severity * .4)), point, base, 3, 2, 1.6, .047, 0)
+    },
+    surface(point, velocity, material, dt) {
+      const speed = Math.hypot(velocity.x, velocity.z)
+      if (speed < 2 || !['gravel','grass','dirt','mud','wet'].includes(material)) { surfaceTime = 0; return }
+      surfaceTime += dt
+      if (surfaceTime < .065) return
+      surfaceTime = 0
+      base.copy(velocity).multiplyScalar(.18)
+      const damp = material === 'wet' || material === 'mud'
+      burst(damp ? spray : dust, Math.min(4, Math.ceil(speed * .12)), point, base, .8, 1.6, .5, damp ? .022 : .045, 0)
     },
     shatter(point, carVelocity) {
-      vel.copy(carVelocity).multiplyScalar(0.5)
-      burst(glass, 40, point, vel.clone(), 4, 3, 3.5, 0.035, 0)
+      base.copy(carVelocity).multiplyScalar(0.5)
+      burst(glass, 10, point, base, 4, 3, 3.5, 0.035, 0)
     },
     /** Light debris when the car knocks over a roadside prop. */
     scatter(point, carVelocity) {
-      vel.copy(carVelocity).multiplyScalar(0.5)
-      burst(debris, 6, point, vel.clone(), 3, 3, 3, 0.05, 0)
+      base.copy(carVelocity).multiplyScalar(0.5)
+      burst(debris, 6, point, base, 3, 3, 3, 0.05, 0)
     },
     update(dt, groundAt) {
-      sparks.update(dt, groundAt); debris.update(dt, groundAt); glass.update(dt, groundAt)
+      sparks.update(dt, groundAt); debris.update(dt, groundAt); glass.update(dt, groundAt); dust.update(dt, groundAt); spray.update(dt, groundAt)
     },
     dispose() {
-      for (const p of [sparks, debris, glass]) p.dispose()
-      for (const x of [spark, chunk, shard, sparkMaterial, debrisMaterial, glassMaterial]) x.dispose()
+      for (const p of [sparks, debris, glass, dust, spray]) p.dispose()
+      for (const x of [spark, chunk, shard, fleck, dustMaterial, sprayMaterial, sparkMaterial, debrisMaterial, glassMaterial]) x.dispose()
     }
   }
 }

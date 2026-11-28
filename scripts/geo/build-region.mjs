@@ -277,23 +277,28 @@ for (let cz = 0; cz < chunksPerSide; cz++) for (let cx = 0; cx < chunksPerSide; 
   chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [] })
 }
 const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * chunksPerSide + cx] }
-// Split each road into runs of segments by chunk so a chunk draws only its own pieces.
+// Send each intersected tile its road segments. Tangents continue across tile bounds;
+// the runtime clips the carriageway to the tile's actual DEM triangles.
 for (const r of roads) {
-  let run = null, owner = null
-  const n = r.flat.length / 2
-  for (let k = 0; k < n - 1; k++) {
-    const mx = (r.flat[2 * k] + r.flat[2 * k + 2]) / 2, mz = (r.flat[2 * k + 1] + r.flat[2 * k + 3]) / 2
-    if (!inside(mx, mz)) { run = null; continue }
-    const c = chunkAt(mx, mz)
-    if (c !== owner || !run) {
-      owner = c
-      run = { kind: r.kind, surface: r.surface, width: r.width, bridge: r.bridge, name: r.name, pts: [], hs: r.bridge ? [] : undefined }
-      c.roads.push(run)
-      run.pts.push(+r.flat[2 * k].toFixed(2), +r.flat[2 * k + 1].toFixed(2))
-      if (r.bridge) run.hs.push(+r.profile[k].toFixed(2))
+  const runs = new Map(), n = r.flat.length / 2
+  const point = k => r.flat.slice(2*k, 2*k+2).map(v => +v.toFixed(2))
+  for (let k = 0; k < n-1; k++) {
+    const a = point(k), b = point(k+1), w = r.width / 2
+    const [loX,loZ] = chunkOf(Math.min(a[0],b[0])-w, Math.min(a[1],b[1])-w)
+    const [hiX,hiZ] = chunkOf(Math.max(a[0],b[0])+w, Math.max(a[1],b[1])+w)
+    if (!inside((a[0]+b[0])/2,(a[1]+b[1])/2,w+4)) continue
+    for (let cz = loZ; cz <= hiZ; cz++) for (let cx = loX; cx <= hiX; cx++) {
+      const c = chunks[cz*chunksPerSide+cx]
+      let run = runs.get(c)
+      if (!run || run.start + run.pts.length / 2 - 1 !== k) {
+        run = { kind: r.kind, surface: r.surface, width: r.width, bridge: r.bridge, name: r.name,
+          start: k, before: k ? point(k-1) : undefined, pts: a.slice(), hs: r.bridge ? [+r.profile[k].toFixed(2)] : undefined }
+        runs.set(c, run); c.roads.push(run)
+      }
+      run.after = k+2 < n ? point(k+2) : undefined
+      run.pts.push(...b)
+      if (r.bridge) run.hs.push(+r.profile[k+1].toFixed(2))
     }
-    run.pts.push(+r.flat[2 * k + 2].toFixed(2), +r.flat[2 * k + 3].toFixed(2))
-    if (r.bridge) run.hs.push(+r.profile[k + 1].toFixed(2))
   }
 }
 for (const b of buildings) { const c = bounds(b.ring); chunkAt((c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2).buildings.push(b) }

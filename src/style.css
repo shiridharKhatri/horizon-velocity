@@ -490,3 +490,15 @@ article h3 {
   letter-spacing: 0.04em;
   opacity: 0.75;
 }
+.recoverHUD {
+  position: absolute;
+  bottom: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #192023ed;
+  border: 1px solid #f2c371;
+  color: white;
+  padding: 12px 18px;
+}
+article details { margin: 16px 0; }
+article summary { cursor: pointer; }

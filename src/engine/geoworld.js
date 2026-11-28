@@ -2,12 +2,12 @@ import * as T from 'three/webgpu'
 import RAPIER from '@dimforge/rapier3d-compat'
 import { attribute, positionWorld, uv, vec3, float, fract, floor, step, mix, smoothstep, mx_noise_float, time, bumpMap, hash, max } from 'three/tsl'
 import { createProjection, curvatureDrop } from '../geo/projection.js'
+import { terrainHeight, buildRoadSurfaces } from '../geo/road-surface.js'
 import { pineGeometry, needleMaterial, terrainMaterial, loadSky } from './nature.js'
 
 // Streaming radii in metres from the player.
 const LOAD = 950, UNLOAD = 1250, COLLIDE = 620, COLLIDE_DROP = 760
 const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6 }
-const ROAD_LIFT = { primary: 0.075, secondary: 0.07, tertiary: 0.065, unclassified: 0.06, residential: 0.055, living_street: 0.055, service: 0.05, track: 0.045 }
 // Typical exterior paint colours seen on Pokhara houses and hotels.
 const PLASTER = ['#e8e1d3', '#efe6cf', '#e3d2bd', '#d9c7a8', '#e7c9b5', '#cfd8d6', '#dfe4dc', '#e8d9a8', '#c9a58c', '#f0ece4', '#d6b9a3', '#bfc9c2']
 
@@ -97,6 +97,9 @@ export async function makeGeoWorld(scene, physics, region) {
   for (const m of [materials.asphalt, materials.concrete, materials.gravel, materials.paint, materials.yellow]) {
     m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -2
   }
+  for (const m of [materials.paint, materials.yellow]) {
+    m.polygonOffsetFactor = -4; m.polygonOffsetUnits = -4
+  }
   for (const t of [rock]) t.repeat.set(1, 1)
   const needles = needleMaterial(texture('vegetation/twig.jpg', true), texture('vegetation/twig-alpha.png'), 0xffffff, 0)
   const seeded = () => { let s = 99; return () => ((s = Math.imul(1664525, s) + 1013904223 >>> 0) / 4294967296) }
@@ -151,18 +154,12 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   // --- chunks -----------------------------------------------------------------------------
-  const chunks = new Map(), lookup = new Map()
+  const chunks = new Map()
   for (const c of manifest.chunks) { const entry = { ...c, x0: -half + c.cx * size, z0: -half + c.cz * size, state: 'idle' }; chunks.set(`${c.cx},${c.cz}`, entry) }
   const chunkAt = (x, z) => chunks.get(`${Math.floor((x + half) / size)},${Math.floor((z + half) / size)}`)
   let activeChunks = 0, shadowRange = 0, inflight = 0
 
-  function heightIn(c, x, z) {
-    const n = c.n, fx = Math.min(n - 1.001, Math.max(0, (x - c.x0) / res)), fz = Math.min(n - 1.001, Math.max(0, (z - c.z0) / res))
-    const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j, h = c.heights
-    const a = h[j * n + i], b = h[j * n + i + 1], cc = h[(j + 1) * n + i], d = h[(j + 1) * n + i + 1]
-    return a + (b - a) * tx + (cc - a) * tz + (a - b - cc + d) * tx * tz
-  }
-  function heightAt(x, z) { const c = chunkAt(x, z); return c?.heights ? heightIn(c, x, z) : distantHeight(x, z) }
+  function heightAt(x, z) { const c = chunkAt(x, z); return c?.heights ? terrainHeight(c, res, x, z) : distantHeight(x, z) }
   function maskAt(x, z) { const c = chunkAt(x, z); if (!c?.mask) return -1; return c.mask[Math.round((z - c.z0) / res) * c.n + Math.round((x - c.x0) / res)] }
 
   function terrainMesh(c) {
@@ -184,52 +181,20 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   function roadMeshes(c) {
-    // Indexed strips (two shared vertices per centreline point), like the Alpine roads.
-    const by = {}
-    const list = kind => (by[kind] ??= { pos: [], uv: [], index: [] })
-    const bridges = []
-    const strip = (kind, pts, hs, offsetA, offsetB, lift, dashed = false) => {
-      const out = list(kind), n = pts.length / 2, base = out.pos.length / 3
-      let along = 0
-      for (let k = 0; k < n; k++) {
-        const a = Math.max(0, k - 1), b = Math.min(n - 1, k + 1)
-        let dx = pts[2 * b] - pts[2 * a], dz = pts[2 * b + 1] - pts[2 * a + 1]; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l
-        if (k) along += Math.hypot(pts[2 * k] - pts[2 * k - 2], pts[2 * k + 1] - pts[2 * k - 1])
-        for (const o of [offsetA, offsetB]) {
-          const x = pts[2 * k] + dz * o, z = pts[2 * k + 1] - dx * o
-          out.pos.push(x, (hs ? hs[k] : heightIn(c, x, z)) + lift, z)
-          out.uv.push(o / 4, along / 4)
-        }
-      }
-      for (let k = 0; k < n - 1; k++) {
-        if (dashed && k % 3 !== 0) continue
-        const v = base + 2 * k
-        out.index.push(v, v + 2, v + 1, v + 1, v + 2, v + 3)
-      }
-    }
-    for (const r of c.roads) {
-      const lift = (ROAD_LIFT[r.kind] ?? 0.05) + (r.bridge ? 0.3 : 0), w = r.width / 2, hs = r.bridge ? r.hs : null
-      strip(by[r.surface] !== undefined || ['asphalt', 'concrete', 'gravel'].includes(r.surface) ? r.surface : 'asphalt', r.pts, hs, -w, w, lift)
-      if (['primary', 'secondary', 'tertiary'].includes(r.kind) && r.surface !== 'gravel') {
-        strip('yellow', r.pts, hs, -0.07, 0.07, lift + 0.012, true)
-        strip('paint', r.pts, hs, w - 0.35, w - 0.22, lift + 0.012)
-        strip('paint', r.pts, hs, -w + 0.22, -w + 0.35, lift + 0.012)
-      }
-      if (r.bridge) bridges.push(r)
-    }
+    const { batches, surfaceAt } = buildRoadSurfaces(c, res)
+    c.surfaceAt = surfaceAt
     const meshes = []
-    for (const [kind, data] of Object.entries(by)) {
-      if (!data.index.length) continue
+    for (const { kind, bridge, marking, pos, uv, index } of batches.values()) {
       const g = new T.BufferGeometry()
-      g.setAttribute('position', new T.Float32BufferAttribute(data.pos, 3))
-      g.setAttribute('uv', new T.Float32BufferAttribute(data.uv, 2))
-      g.setIndex(data.index)
-      g.computeVertexNormals()
-      // Known issue: in streamed regions road strips came out fully shadowed (black) under the
-      // cascaded sun shadows; root cause not found yet, so roads skip sun-shadow sampling.
-      const mesh = new T.Mesh(g, materials[kind]); mesh.receiveShadow = false; meshes.push(mesh)
+      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3))
+      g.setAttribute('uv', new T.Float32BufferAttribute(uv, 2))
+      g.setIndex(index); g.computeVertexNormals()
+      const mesh = new T.Mesh(g, materials[kind])
+      mesh.renderOrder = marking ? 2 : 1
+      if (bridge && !marking) mesh.userData.solidSurface = kind
+      meshes.push(mesh)
     }
-    return { meshes, bridges }
+    return meshes
   }
 
   function buildingMesh(c) {
@@ -249,7 +214,7 @@ export async function makeGeoWorld(scene, physics, region) {
         wall.pos.push(ax, b.bottom, az, bx, b.bottom, bz, bx, b.top, bz, ax, b.top, az)
         wall.uv.push(u, 0, u + len, 0, u + len, tall, u, tall)
         for (let v = 0; v < 4; v++) wall.color.push(col.r, col.g, col.b)
-        wall.index.push(base, base + 1, base + 2, base, base + 2, base + 3)
+        wall.index.push(base, base + 2, base + 1, base, base + 3, base + 2)
         u += len
       }
       // Roof parapet, 0.9 m, in plain concrete.
@@ -331,25 +296,24 @@ export async function makeGeoWorld(scene, physics, region) {
     if (c.colliders || c.state !== 'ready') return
     const n = c.n, cm = new Float32Array(n * n)
     for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) cm[i * n + j] = c.heights[j * n + i]
-    const list = [physics.world.createCollider(RAPIER.ColliderDesc.heightfield(n - 1, n - 1, cm, { x: size, y: 1, z: size })
-      .setTranslation(c.x0 + size / 2, 0, c.z0 + size / 2).setFriction(0.9))]
-    for (const b of c.buildings) {
-      const pts = []
-      for (let i = 0; i < b.ring.length - 2; i += 2) pts.push(b.ring[i], b.bottom, b.ring[i + 1], b.ring[i], b.top, b.ring[i + 1])
-      const desc = RAPIER.ColliderDesc.convexHull(new Float32Array(pts))
-      if (desc) list.push(physics.world.createCollider(desc.setFriction(0.6)))
+    const list = []
+    function add(desc, surface) {
+      const collider = physics.world.createCollider(desc)
+      collider.surface = surface
+      list.push(collider)
     }
-    const t = c.trees
-    for (let i = 0; i < t.length; i += 4) if (t[i + 3] > 6) list.push(physics.world.createCollider(RAPIER.ColliderDesc.cylinder(t[i + 3] * 0.3, Math.max(0.2, t[i + 3] * 0.028)).setTranslation(t[i], t[i + 1] + t[i + 3] * 0.3, t[i + 2])))
-    for (const r of c.bridges) {
-      const verts = [], idx = []
-      for (let k = 0; k < r.pts.length / 2; k++) {
-        const a = Math.max(0, k - 1), b = Math.min(r.pts.length / 2 - 1, k + 1)
-        let dx = r.pts[2 * b] - r.pts[2 * a], dz = r.pts[2 * b + 1] - r.pts[2 * a + 1]; const l = Math.hypot(dx, dz) || 1; dx /= l; dz /= l
-        for (const o of [-r.width / 2, r.width / 2]) verts.push(r.pts[2 * k] + dz * o, r.hs[k] + 0.35, r.pts[2 * k + 1] - dx * o)
-        if (k) { const v = 2 * k; idx.push(v - 2, v, v - 1, v - 1, v, v + 1) }
-      }
-      list.push(physics.world.createCollider(RAPIER.ColliderDesc.trimesh(new Float32Array(verts), new Uint32Array(idx))))
+    add(RAPIER.ColliderDesc.heightfield(n - 1, n - 1, cm, { x: size, y: 1, z: size }, RAPIER.HeightFieldFlags.FIX_INTERNAL_EDGES)
+      .setTranslation(c.x0 + size / 2, 0, c.z0 + size / 2).setFriction(0.9), 'terrain')
+    for (const m of c.meshes) {
+      const surface = m.userData.solidSurface || ([materials.facade, materials.roof].includes(m.material) ? 'stone' : null)
+      if (!surface) continue
+      const g = m.geometry
+      add(RAPIER.ColliderDesc.trimesh(g.attributes.position.array, Uint32Array.from(g.index.array),
+        RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7), surface)
+    }
+    for (let i = 0; i < c.trees.length; i += 4) {
+      const [x,y,z,h] = c.trees.slice(i,i+4)
+      add(RAPIER.ColliderDesc.cylinder(h*0.28, h*0.026).setTranslation(x,y+h*0.27,z), 'wood')
     }
     c.colliders = list
   }
@@ -370,8 +334,7 @@ export async function makeGeoWorld(scene, physics, region) {
       if (c.state !== 'loading') return
       Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees })
       const roads = roadMeshes(c)
-      c.bridges = roads.bridges
-      c.meshes = [terrainMesh(c), ...roads.meshes, ...buildingMesh(c), ...treeMeshes(c)]
+      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...treeMeshes(c)]
       for (const m of c.meshes) group.add(m)
       c.state = 'ready'
     } catch (error) {
@@ -382,7 +345,7 @@ export async function makeGeoWorld(scene, physics, region) {
   function unload(c) {
     removeColliders(c)
     for (const m of c.meshes || []) { group.remove(m); if (m.isInstancedMesh) m.dispose(); else m.geometry.dispose() }
-    Object.assign(c, { state: 'idle', meshes: null, heights: null, mask: null })
+    Object.assign(c, { state: 'idle', meshes: null, heights: null, mask: null, surfaceAt: null, roads: null, buildings: null, trees: null })
   }
 
   /** Load the chunks around a point and wait for them (used before spawning). */
@@ -394,20 +357,38 @@ export async function makeGeoWorld(scene, physics, region) {
   const s = manifest.spawn
   await prepare(s.x, s.z)
 
-  function nearestRoad(p) {
-    let best = null, bestD = Infinity
+  // heading (optional, radians): recover facing the way the car was going, not whichever
+  // way the OSM way happens to be drawn.
+  function nearestRoad(p, heading) {
+    const candidates = []
     for (const c of chunks.values()) {
-      if (c.state !== 'ready') continue
+      if (!c.colliders) continue
       for (const r of c.roads) {
-        if (r.bridge) continue
-        for (let k = 0; k < r.pts.length / 2 - 1; k++) {
-          const x = r.pts[2 * k], z = r.pts[2 * k + 1], d = (x - p.x) ** 2 + (z - p.z) ** 2
-          if (d < bestD) { bestD = d; best = { x, z, yaw: Math.atan2(r.pts[2 * k + 2] - x, r.pts[2 * k + 3] - z) } }
+        if (r.bridge || r.width < 2.4) continue
+        for (let k = 0; k < r.pts.length - 2; k += 2) {
+          const ax = r.pts[k], az = r.pts[k+1], dx = r.pts[k+2]-ax, dz = r.pts[k+3]-az
+          const t = Math.max(0, Math.min(1, ((p.x-ax)*dx + (p.z-az)*dz) / (dx*dx + dz*dz || 1)))
+          const x = ax+t*dx, z = az+t*dz
+          if (chunkAt(x,z) !== c) continue
+          candidates.push({ x, z, yaw: Math.atan2(dx,dz), d: (p.x-x)**2 + (p.z-z)**2 })
         }
       }
     }
-    if (!best) return { position: { x: s.x, y: s.y, z: s.z }, yaw: s.yaw }
-    return { position: { x: best.x, y: heightAt(best.x, best.z) + 0.9, z: best.z }, yaw: best.yaw }
+    candidates.sort((a,b) => a.d-b.d)
+    for (const {x,z,yaw: roadYaw} of candidates) {
+      if (inLake(x,z)) continue
+      const turn = Number.isFinite(heading) ? Math.atan2(Math.sin(heading - roadYaw), Math.cos(heading - roadYaw)) : 0
+      const yaw = Math.abs(turn) > Math.PI / 2 ? roadYaw + Math.PI : roadYaw
+      const at = { position: { x, y: heightAt(x,z)+0.65, z }, yaw }
+      if (physics.canRecoverAt(at) && !chunkAt(x,z).buildings.some(b => inRing(x,z,b.ring))) return at
+    }
+    return null
+  }
+
+  function surfaceAt(x,z) {
+    const road = chunkAt(x,z)?.surfaceAt?.(x,z)
+    if (road) return road
+    return maskAt(x,z) === MASK.water ? 'mud' : 'grass'
   }
 
   return {
@@ -416,15 +397,15 @@ export async function makeGeoWorld(scene, physics, region) {
     roads: manifest.mapRoads,
     lakes: manifest.lakes,
     spawn: { position: { x: s.x, y: s.y, z: s.z }, yaw: s.yaw },
-    heightAt,
+    heightAt, surfaceAt,
     toGeo: (x, z) => proj.toGeo(x, z),
     toLocal: (lat, lon) => proj.toLocal(lat, lon),
     prepare,
     nearestRoad,
     /** True when the point is below the surface of a lake. */
     underwater(p) { return maskAt(p.x, p.z) === MASK.water && manifest.lakes.some(l => p.y < l.level - 0.4) },
-    grassAllowed(x, z) { const m = maskAt(x, z); return m === 0 || m === MASK.field || m === MASK.scrub || m === MASK.forest },
-    gripAt(x, z) { const m = maskAt(x, z); return m === MASK.road ? 1 : m === MASK.water ? 0.5 : 0.75 },
+    grassAllowed(x, z) { const m = maskAt(x, z); return (m === 0 || m === MASK.field || m === MASK.scrub || m === MASK.forest) && !chunkAt(x,z)?.surfaceAt?.(x,z) },
+    gripAt(x, z) { const s = surfaceAt(x,z); return s === 'asphalt' || s === 'concrete' ? 1 : s === 'mud' ? 0.5 : s === 'gravel' ? 0.82 : 0.75 },
     get activeChunks() { return activeChunks },
     setShadowRange(r) { shadowRange = r },
     breakMarker() { return null },

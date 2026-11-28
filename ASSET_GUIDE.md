@@ -29,3 +29,9 @@ The official platform download flow may require an account. After signing in, us
 - [Porsche 911 GT3 RS by musiss](https://sketchfab.com/3d-models/porsche-911-gt3-rs-73a595bff7d5498fa1891c4a78787d26)
 - [McLaren 720S LMGT3 Evo by MattDoesBlender](https://sketchfab.com/3d-models/mclaren-720s-lmgt3-evo-e44e0ec2dc864c08bf68b062bf32d7d3)
 - [Lamborghini Aventador SVJ by SDC Performance](https://sketchfab.com/3d-models/lamborghini-aventador-svj-sdc-free-784e4656aca649cca55d6b18740a19b2). This listing credits other contributors. Verify the source of the base mesh before including a derivative.
+
+## Impact audio
+
+The game uses nine short Vorbis recordings from Kenney's *Impact Sounds 1.0*. Metal, tin, glass, wood, soft and generic impacts provide contact and body-panel layers. A mining strike supplies stone contact. The original recordings remain intact. Playback changes pitch, stereo position, timing and gain. Continuous rolling noise is synthesized. The local manifest records each file, SHA-256, source, retrieval URL, license and use. The distributor's original CC0 notice accompanies it. [Kenney](https://kenney.nl/assets/impact-sounds) · [Manifest](public/assets/audio/impact/manifest.json) · [License](public/assets/audio/impact/LICENSE.txt)
+
+The imported coupe now uses its measured axle midpoint for body alignment. Each wheel assembly gets a pivot at its geometry center, its rolling radius is fitted to the physics radius, and the simulation supplies its translation, steering and spin. Damage creates instance-local body geometry on impact. Repair restores the original shared geometries and light materials and clears projected glazing cracks.

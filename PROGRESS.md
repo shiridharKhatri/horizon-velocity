@@ -21,6 +21,54 @@ Running browser tests needs the cached Chromium build (the pinned 1255 build is 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE="$HOME/Library/Caches/ms-playwright/chromium-1254/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npx playwright test --project=chromium
 ```
 
+## Physics milestone: wheels, chassis, rollover, controls — 2026-11-29 (continues Astra)
+
+Started from checkpoint `250e67a` plus Astra's uncommitted work, all of which was kept.
+
+### Astra's changes, verified and preserved
+- **`src/geo/road-surface.js`**: road surfaces are built on the same triangulation as the terrain mesh and the Rapier heightfield (NE–SW diagonal), so the drawn road and the surface the tyres touch are the same. Crossroads are clipped so there are no coplanar overlaps. `heightAt` in `geoworld.js` uses it.
+- **`physics.js`**:
+  - convex-hull chassis that includes the cabin and roof (the old box stopped about 46 cm below the roof);
+  - tyre-extent wheel trace that accounts for camber and slope;
+  - wheel state interpolated between physics steps;
+  - overturned and stuck detection, with a `canRecoverAt` clearance probe;
+  - Casual, Sport and Simulation driving modes (`drivingModes` in `handling.js`), manual Q/E shifting, assist toggle;
+  - impact events deduplicated during sustained contact.
+- **`car.js`**:
+  - model re-centred on its axles; visual wheels placed at the physics axle positions and scaled to the physics wheel radius;
+  - localized dents with scuff shading, broken light lenses, glass crack lines, repair.
+- **Input, settings and camera**:
+  - `input.js`: sensitivity, smoothing, faster steering response.
+  - `DrivingSettings.jsx`: driving mode, assists, sliders, key rebinding.
+  - `state.js`: validated driving preferences.
+  - `camera.js`: six views; mounted views switch to the chase camera when the car is inverted; pitch clamped.
+- **Proving-ground tests**: `src/engine/vehicleCourse.js`, `tests/vehicle-course.test.js`, `tests/vehicle-visual.spec.js`, `tests/zz-qa.spec.js` (diagnostic probe).
+
+### Fixed in this session
+- **Wheels sinking into the road on kerb strikes and steps** (reproduced): about 0.5% of contact samples were 3–14 cm inside the ground, every one with the suspension fully bottomed out. Added a rigid bump stop in `physics.js`: past full travel, the corner's approach speed is removed and the overlap is corrected, like a contact constraint. Now 0 samples deeper than 3 cm; worst 4–16 mm. Covered by `tests/wheel-contact.spec.js`, which measures the rendered tyre's lowest point against the ground along the wheel's own circle.
+- **Overturned car kept rocking and sliding** (0.09 rad/s, 7 cm/s after 3.5 s): the body never sleeps, so it now gets strong linear and angular damping only while inverted with no wheel contact, cleared on recovery or when wheels touch down. It now settles with 0 spin and 0 sinking.
+- **R recovered the car facing whichever way the OSM way was drawn**: `nearestRoad(p, heading)` now keeps the car's heading.
+- **New tests**:
+  - `tests/rollover.spec.js` (real Pokhara road): rests on its roof, roof not in the ground, prompt shown; R restores upright, on road, 4 wheels down, heading kept, rendered car = physics.
+  - `tests/input.test.js`: simultaneous keys, opposite-key cancel, recentring within 0.3 s, sensitivity.
+
+### Measured results (Chromium, WebGPU, 1920×1080, Medium)
+- **Rendered tyre vs ground while driving Pokhara at up to 178 km/h:** median +1 mm, min −16 mm, 99th percentile +22 mm, 0 samples deeper than 3 cm.
+- **Chassis collider vs body (car-local):** collider y −0.32 to +0.67 against body −0.46 to +0.65; collider x ±0.96 against body ±1.13 (the extra is the mirrors).
+- **Rollover stress test** (flat ground; 60/100/140 km/h; full lock, opposite flick, with and without handbrake; all three modes): no rollovers, all four wheels down throughout.
+- **Jitter:** parked drift 0.7 mm; driving on-screen jerk at the 95th percentile 0–2 mm.
+- **Frame rate:** Alpine 58.8 FPS mean; Pokhara 56.3 FPS mean (p95 33 ms).
+- **Tests:** `npm test` 34/34 and Playwright Chromium 12/12 pass. WebKit not run: not installed, and Astra's install attempt failed; not retried.
+
+### Known issues
+- The 1% of road edges that stay steep (switchbacks) can still lift a wheel; real roads there have retaining walls, which aren't modelled yet.
+- The visual chassis is slightly lower than the collider at the splitter and diffuser (about 14 cm), so on a hard bottom-out the nose can visibly touch the road before the collider does.
+- Pokhara frame times have p95 spikes of about 33 ms (chunk streaming); not yet profiled.
+- Alpine Frontier frame profile: driving straight from the spawn now ends against a tree (trees are solid), so its "speed" field is low; that's expected.
+
+### Next milestone (from the spec's execution order)
+2. Environmental collisions (walls, fences, utility poles, retaining walls) with a collider debug overlay (`src/engine/physicsDebug.js` exists), then cosmetic damage polish and collision audio. `public/assets/audio/impact/` was started by Astra; check the licences there first.
+
 ## Road banks and junctions (Pokhara) — 2026-11-28
 - **Bank slope limit:** beside every road the terrain now rises or falls at most 1:2.75 (about 20°) beyond the flattened verge, lakesides included. 95th-percentile bank slope went from 146% to 40%.
 - **Junction heights reconciled:** 259 shared OSM nodes, where profiles previously disagreed by up to 6 m. The change in height across junctions went from a 0.67 m to a 0.21 m median. The hillside spot that stranded the car is now an even 4% grade, and the car drives away at 52 km/h.

@@ -13,10 +13,29 @@ const section = (i, offset, lift=0) => {
   const dx=next.x-p.x,dz=next.z-p.z,d=Math.hypot(dx,dz)
   return [p.x+offset*dz/d,p.y+lift,p.z-offset*dx/d]
 }
+// Cache candidate segments in metre-space; distance to sparse route samples left
+// scalloped grip/grass boundaries and missed the inside of bends.
+const cells = new Map(), cellSize = 32
+for (let i = 0; i < route.length-1; i++) {
+  const a = route[i], b = route[i+1]
+  for (let x = Math.floor((Math.min(a.x,b.x)-86)/cellSize); x <= Math.floor((Math.max(a.x,b.x)+86)/cellSize); x++) {
+    for (let z = Math.floor((Math.min(a.z,b.z)-86)/cellSize); z <= Math.floor((Math.max(a.z,b.z)+86)/cellSize); z++) {
+      const key = x+','+z
+      if (!cells.has(key)) cells.set(key, [])
+      cells.get(key).push(i)
+    }
+  }
+}
 function roadDistance(x,z) {
-  let d=Infinity
-  for(let i=0;i<route.length;i+=3) d=Math.min(d,(route[i].x-x)**2+(route[i].z-z)**2)
-  return Math.sqrt(d)
+  let d2 = Infinity
+  const candidates = cells.get(Math.floor(x/cellSize)+','+Math.floor(z/cellSize))
+  if (!candidates) return Infinity
+  for (const i of candidates) {
+    const a = route[i], b = route[i+1], dx = b.x-a.x, dz = b.z-a.z
+    const t = Math.max(0,Math.min(1,((x-a.x)*dx+(z-a.z)*dz)/(dx*dx+dz*dz)))
+    d2 = Math.min(d2,(a.x+t*dx-x)**2+(a.z+t*dz-z)**2)
+  }
+  return Math.sqrt(d2)
 }
 function land(x,z,d=roadDistance(x,z)) {
   const t=T.MathUtils.smoothstep(d,16,85)
@@ -61,7 +80,9 @@ function strip(a,b,y,dashed=false){
   if(dashed && i%4>1)continue
   const n=vertices.length/3
   for(const [j,s] of [[i,a],[i,b],[i+1,a],[i+1,b]]){
-   vertices.push(...section(j,s,y))
+   const vertex = section(j,s,y)
+   if (Math.abs(s) > 7) vertex[1] = land(vertex[0],vertex[2])
+   vertices.push(...vertex)
    uv.push(s/5,j*length/(route.length-1)/5)
   }
   indices.push(n,n+2,n+1,n+1,n+2,n+3)
@@ -79,11 +100,13 @@ export async function makeWorld(scene, physics){
  const mesh=(geo,mat)=>{
   const m=new T.Mesh(geo,mat);m.receiveShadow=true;group.add(m);return m
  }
- function collider(shape){
-  colliders.push(physics.world.createCollider(shape))
+ function collider(shape,surface){
+  const col=physics.world.createCollider(shape)
+  col.surface=surface
+  colliders.push(col)
  }
- function solidMesh(g){
-  collider(RAPIER.ColliderDesc.trimesh(g.attributes.position.array,new Uint32Array(g.index.array)).setFriction(.9))
+ function solidMesh(g,surface){
+  collider(RAPIER.ColliderDesc.trimesh(g.attributes.position.array,new Uint32Array(g.index.array),RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(.9),surface)
  }
  const loader=new T.TextureLoader()
  function texture(file,color=false){
@@ -107,14 +130,16 @@ export async function makeWorld(scene, physics){
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   g.computeVertexNormals()
   mesh(g,terrainMaterial(grass,rock,background))
-  if(!background)solidMesh(g)
+  if(!background)solidMesh(g,'terrain')
  }
  terrain(1160,192,false);terrain(2600,320,true)
  const asphalt=new T.MeshStandardMaterial({map:texture('textures/asphalt-diffuse.jpg',true),normalMap:texture('textures/asphalt-nor_gl.jpg'),roughnessMap:texture('textures/asphalt-rough.jpg'),normalScale:new T.Vector2(.35,.35),color:0xc2c2c2})
  const gravel=new T.MeshStandardMaterial({map:rock,color:0xb8ae94,roughness:1})
- mesh(strip(-7.1,-5.95,-.018),gravel);mesh(strip(5.95,7.1,-.018),gravel)
+ for (const shoulder of [strip(-7.1,-6,0),strip(6,7.1,0)]) {
+  mesh(shoulder,gravel);solidMesh(shoulder,'gravel')
+ }
  const pavement=strip(-6,6,0)
- mesh(pavement,asphalt);solidMesh(pavement)
+ mesh(pavement,asphalt);solidMesh(pavement,'asphalt')
  const paint=new T.MeshStandardMaterial({color:0xeee9d4,roughness:.95})
  mesh(strip(-5.56,-5.44,.025),paint);mesh(strip(5.44,5.56,.025),paint)
  mesh(strip(-.08,.08,.028,true),paint)
@@ -138,7 +163,7 @@ export async function makeWorld(scene, physics){
     const x=(a[0]+b[0])/2,y=(a[1]+b[1])/2+.64,z=(a[2]+b[2])/2
     posts.push([a[0],a[1]+.35,a[2],.12,.8,.14])
     rails.push([x,y,z,.15,.26,distance+.03,angle])
-    collider(RAPIER.ColliderDesc.cuboid(.1,.4,distance/2).setTranslation(x,y-.12,z).setRotation({x:0,y:Math.sin(angle/2),z:0,w:Math.cos(angle/2)}))
+    collider(RAPIER.ColliderDesc.cuboid(.1,.4,distance/2).setTranslation(x,y-.12,z).setRotation({x:0,y:Math.sin(angle/2),z:0,w:Math.cos(angle/2)}),'metal')
    }
   }
  }
@@ -177,7 +202,7 @@ export async function makeWorld(scene, physics){
   const {trunks,crowns,tints}=forest.get(key)
   trunks.push([x,y+h*.27,z,h*.026,h*.56,h*.026,yaw])
   // Solid trunk: a car stops against a tree instead of passing through it.
-  collider(RAPIER.ColliderDesc.cylinder(h*.3,Math.max(.2,h*.028)).setTranslation(x,y+h*.3,z).setFriction(.6))
+  collider(RAPIER.ColliderDesc.cylinder(h*.3,Math.max(.2,h*.028)).setTranslation(x,y+h*.3,z).setFriction(.6),'wood')
   const spread=.85+rand()*.3
   crowns.push([x,y,z,h*spread,h,h*spread,yaw])
   tints.push(.5+rand()*.3)
@@ -205,7 +230,7 @@ export async function makeWorld(scene, physics){
    boulders.push([x,h+size*.14,z,size*1.6,size*.75,size,yaw])
    // Rocks large enough to stop a car get a matching rounded box; pebbles are driven over.
    if(size>.4)collider(RAPIER.ColliderDesc.roundCuboid(size*1.2,size*.45,size*.72,size*.12)
-    .setTranslation(x,h+size*.14,z).setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)}).setFriction(.7))
+    .setTranslation(x,h+size*.14,z).setRotation({x:0,y:Math.sin(yaw/2),z:0,w:Math.cos(yaw/2)}).setFriction(.7),'stone')
   }
   else verge.push([x,h-.04,z,.35+rand()*.7,.27+rand()*.46,.35+rand()*.8,rand()*6])
  }
@@ -217,9 +242,17 @@ export async function makeWorld(scene, physics){
  else scene.background=new T.Color(0xb2c5cf)
  scene.fog=new T.FogExp2(0xb8c3c3,.0013)
  let cellX,cellZ,activeChunks=0,shadowRange=0
- return {route,heightAt:(x,z)=>land(x,z),
+ function nearestRoad(p){
+  const candidates=route.slice(0,-1).map((a,i)=>({i,d:(p.x-a.x)**2+(p.z-a.z)**2})).sort((a,b)=>a.d-b.d)
+  for(const {i} of candidates){
+   const a=route[i],b=route[i+1],at={position:{x:a.x,y:a.y+.65,z:a.z},yaw:Math.atan2(b.x-a.x,b.z-a.z)}
+   if(physics.canRecoverAt(at))return at
+  }
+  return null
+ }
+ return {route,nearestRoad,surfaceAt(x,z){const d=roadDistance(x,z);return d<6?'asphalt':d<7.1?'gravel':'grass'},heightAt:(x,z)=>land(x,z),
   // Grass grows off the tarmac and gravel, on ground that is not steep rock.
-  grassAllowed(x,z){const d=roadDistance(x,z);if(d<7.6)return false;const e=1.5,h=land(x,z,d);return Math.abs(land(x+e,z,d)-h)+Math.abs(land(x,z+e,d)-h)<1.1},setShadowRange(r){shadowRange=r;cellX=undefined},gripAt(x,z){return roadDistance(x,z)<7?1:.73},get activeChunks(){return activeChunks},breakMarker,update(pos){
+  grassAllowed(x,z){const d=roadDistance(x,z);if(d<7.6)return false;const e=1.5,h=land(x,z,d);return Math.abs(land(x+e,z,d)-h)+Math.abs(land(x,z+e,d)-h)<1.1},setShadowRange(r){shadowRange=r;cellX=undefined},gripAt(x,z){const d=roadDistance(x,z);return d<6?1:d<7.1?.82:.73},get activeChunks(){return activeChunks},breakMarker,update(pos){
   for(const l of loose){const t=l.body.translation(),r=l.body.rotation();l.mesh.position.set(t.x,t.y,t.z);l.mesh.quaternion.set(r.x,r.y,r.z,r.w)}
   const cx=Math.floor(pos.x/32),cz=Math.floor(pos.z/32)
   if(cx===cellX&&cz===cellZ)return

@@ -1,0 +1,101 @@
+[
+  {
+    "name": "impactMetal_heavy_000.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactMetal_heavy_000.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactMetal_heavy_000.ogg",
+    "status": "integrated",
+    "sha256": "e07045693e4a2b3d165c424e3dab4c781d9ff8880a386880ac89a51315d7f831"
+  },
+  {
+    "name": "impactMetal_medium_002.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactMetal_medium_002.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactMetal_medium_002.ogg",
+    "status": "integrated",
+    "sha256": "7e89ce2ca0dbda95ea2b78d4b50791cab35c10d20e9f5ccd45dd0b00e99ff548"
+  },
+  {
+    "name": "impactTin_medium_001.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactTin_medium_001.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactTin_medium_001.ogg",
+    "status": "integrated",
+    "sha256": "84253095543c094d83cd749f42ecfbc96e356b60385f18a192c18eafb25b3cc6"
+  },
+  {
+    "name": "impactGlass_heavy_000.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactGlass_heavy_000.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactGlass_heavy_000.ogg",
+    "status": "integrated",
+    "sha256": "b44b39a940e8948e74b9bd3776bff980df43cf220abdaf0d467dc4c43c0244a5"
+  },
+  {
+    "name": "impactGlass_heavy_001.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactGlass_heavy_001.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactGlass_heavy_001.ogg",
+    "status": "integrated",
+    "sha256": "58686e0e562612cc566791844a10e269f8d1921f4766c14ba43976fd0a429f4e"
+  },
+  {
+    "name": "impactWood_heavy_000.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactWood_heavy_000.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactWood_heavy_000.ogg",
+    "status": "integrated",
+    "sha256": "15ff82332f342c30e469215539e1cc57e11b221aa2cf7e11e811d313a9927f3d"
+  },
+  {
+    "name": "impactSoft_heavy_001.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactSoft_heavy_001.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactSoft_heavy_001.ogg",
+    "status": "integrated",
+    "sha256": "4d0096364ba9e46119d2ff6df493fdc101bd2e1efae061da5e5f77a53b3fdcb6"
+  },
+  {
+    "name": "impactGeneric_light_001.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactGeneric_light_001.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactGeneric_light_001.ogg",
+    "status": "integrated",
+    "sha256": "c3cd1c073d186ae8fa35788ba94de581f1826e7427a7bb26490b2695fac18efa"
+  },
+  {
+    "name": "impactMining_000.ogg",
+    "author": "Kenney",
+    "source": "https://kenney.nl/assets/impact-sounds",
+    "download": "https://raw.githubusercontent.com/GeorgeQLe/assets-sfx-combat/9662dc1bed3b06ae753045915f9accfac044c7ce/assets/kenney/impact-sounds/Audio/impactMining_000.ogg",
+    "license": "CC0-1.0",
+    "attribution": "SFX by Kenney.nl",
+    "path": "/assets/audio/impact/impactMining_000.ogg",
+    "status": "integrated",
+    "sha256": "36b4ea107222d073c67ca64dde26944975609202d5090b2f2021213c1a7e35cd"
+  }
+]

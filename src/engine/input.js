@@ -2,7 +2,7 @@ export const defaultBindings = {
   throttle: ['KeyW', 'ArrowUp'], brake: ['KeyS', 'ArrowDown'],
   left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], handbrake: ['Space'],
   camera: ['KeyC'], reset: ['KeyR'], fullscreen: ['KeyF'], lights: ['KeyL'],
-  map: ['KeyM'], pause: ['Escape'], photo: ['KeyP']
+  map: ['KeyM'], pause: ['Escape'], photo: ['KeyP'], shiftUp: ['KeyE'], shiftDown: ['KeyQ']
 }
 const driving = new Set(['throttle','brake','left','right','handbrake'])
 export function deadZone(value, threshold = 0.12) {
@@ -11,11 +11,11 @@ export function deadZone(value, threshold = 0.12) {
 
 export class Input {
   constructor(onAction = () => {}, bindings = {}, target = globalThis.window) {
-    this.bindings = { ...defaultBindings, ...bindings }
     this.down = new Set()
     this.state = {}
     this.device = 'Keyboard'
-    this.clear()
+    this.configure({})
+    this.bindings = { ...defaultBindings, ...bindings }
     this.target = target
     this.controller = new AbortController()
     const options = {signal: this.controller.signal}
@@ -33,6 +33,13 @@ export class Input {
     target?.addEventListener('blur', () => this.clear(), options)
     target?.document?.addEventListener('visibilitychange', () => this.clear(), options)
   }
+  configure(settings) {
+    this.bindings = { ...defaultBindings, ...settings.bindings }
+    this.sensitivity = settings.steeringSensitivity ?? 1
+    this.controllerSensitivity = settings.controllerSensitivity ?? 1
+    this.smoothing = settings.smoothing ?? 0.5
+    this.clear()
+  }
   clear() {
     this.down.clear()
     Object.assign(this.state, {throttle: 0, brake: 0, steer: 0, handbrake: false})
@@ -45,9 +52,11 @@ export class Input {
     const gas = pad?.buttons[7]?.value || 0
     const brake = pad?.buttons[6]?.value || 0
     if (gas || brake || axis) this.device = 'Gamepad'
-    const blend = 1 - Math.exp(-Math.max(0,dt) * 9)
+    const blend = 1 - Math.exp(-Math.max(0,dt) * 15)
+    const steerBlend = 1 - Math.exp(-Math.max(0, dt) * (24 - 18 * this.smoothing))
+    const steer = axis ? -axis * this.controllerSensitivity : (key('left') - key('right')) * this.sensitivity
     const s = this.state
-    s.steer += ((axis ? -axis : key('left') - key('right')) - s.steer) * blend
+    s.steer += (Math.max(-1, Math.min(1, steer)) - s.steer) * steerBlend
     s.throttle += (Math.max(gas,key('throttle')) - s.throttle) * blend
     s.brake += (Math.max(brake,key('brake')) - s.brake) * blend
     s.handbrake = Boolean(key('handbrake') || pad?.buttons[0]?.pressed)

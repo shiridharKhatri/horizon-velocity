@@ -7,6 +7,7 @@ export const handling = Object.freeze({
   centerOfMassY: -0.12, // relative to the chassis origin, which rides ~0.56 m above the road
   drivetrain: 'RWD',
   wheelRadius: 0.34,
+  wheelHalfWidth: 0.13,
   track: 1.64,
   wheelbase: 2.65,
   frontWeight: 0.42, // static share of weight on the front axle (mid-engine)
@@ -61,7 +62,13 @@ export const handling = Object.freeze({
   stabilityAssist: 0.5
 })
 
-const positive = ['massKg', 'wheelRadius', 'track', 'wheelbase', 'rest', 'travel', 'spring', 'bump', 'rebound',
+export const drivingModes = Object.freeze({
+  Casual: { power: 0.76, steering: 0.88, traction: 1.25, stability: 2 },
+  Sport: { power: 1, steering: 1, traction: 1, stability: 1 },
+  Simulation: { power: 1, steering: 1, traction: 0.18, stability: 0.15 }
+})
+
+const positive = ['wheelHalfWidth', 'massKg', 'wheelRadius', 'track', 'wheelbase', 'rest', 'travel', 'spring', 'bump', 'rebound',
   'grip', 'tyreB', 'tyreC', 'finalDrive', 'idle', 'redline', 'upshiftRpm', 'downshiftRpm', 'brakeForce',
   'maxSteering', 'minSteering', 'steeringRate', 'steeringFalloff', 'rearGrip', 'dragArea', 'reverseRatio', 'drivelineEfficiency']
 const unit = ['tractionAssist', 'stabilityAssist', 'frontWeight', 'brakeBias', 'loadSensitivity']

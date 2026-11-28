@@ -1,6 +1,6 @@
 import RAPIER from '@dimforge/rapier3d-compat'
 import { Quaternion, Vector3 } from 'three'
-import { handling, validateHandling } from '../config/handling.js'
+import { drivingModes, handling, validateHandling } from '../config/handling.js'
 
 let initialized
 export const FIXED_STEP = 1 / 60
@@ -44,8 +44,15 @@ export async function createPhysics(options = {}) {
     .setAdditionalMassProperties(cfg.massKg, { x: 0, y: cfg.centerOfMassY, z: (cfg.frontWeight - 0.5) * cfg.wheelbase },
       { x: cfg.inertia.pitch, y: cfg.inertia.yaw, z: cfg.inertia.roll }, { x: 0, y: 0, z: 0, w: 1 })
     .setCcdEnabled(true).setCanSleep(false).setAngularDamping(0.05).setLinearDamping(0))
-  const chassis = world.createCollider(RAPIER.ColliderDesc.cuboid(0.89, 0.23, 2.05)
-    .setTranslation(0, -0.02, 0).setDensity(0).setFriction(0.45).setRestitution(0.1)
+  // A single convex envelope includes the bumper and the raised cabin. The old
+  // low box stopped at the beltline, leaving an overturned roof inside the road.
+  const hull = []
+  for (const [z, halfWidth, y] of [[-2.09, 0.76, 0.08], [-1.55, 0.96, 0.18],
+    [-0.62, 0.69, 0.66], [0.12, 0.70, 0.67], [1.12, 0.92, 0.18], [2.42, 0.73, -0.03]]) {
+    for (const side of [-1, 1]) hull.push(side * halfWidth, y, z, side * halfWidth, -0.32, z)
+  }
+  const chassis = world.createCollider(RAPIER.ColliderDesc.convexHull(new Float32Array(hull))
+    .setDensity(0).setFriction(0.55).setRestitution(0.03)
     .setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS | RAPIER.ActiveEvents.COLLISION_EVENTS)
     .setContactForceEventThreshold(cfg.massKg * 12), body)
   const events = new RAPIER.EventQueue(true)
@@ -58,7 +65,7 @@ export async function createPhysics(options = {}) {
     wheels.push({
       // Public state read by the renderer.
       x: (i % 2 ? -1 : 1) * cfg.track / 2, y: mountY - cfg.rest, z: (front ? 1 : -1) * cfg.wheelbase / 2,
-      rotation: 0, steering: 0, contact: false, slip: 0, load: 0,
+      rotation: 0, steering: 0, contact: false, slip: 0, load: 0, radius: cfg.wheelRadius,
       // Internal state.
       front, length: cfg.rest, compression: 0, compressionRate: 0, bar: 0, spin: 0,
       hit: new Vector3(), normal: { x: 0, y: 1, z: 0 },
@@ -73,7 +80,8 @@ export async function createPhysics(options = {}) {
   const oldQ = new Quaternion().copy(orientation), currentQ = oldQ.clone()
   // events: collisions this step. impact = {type, point, normal (world, pointing into the car), severity m/s};
   // hit = {type, handle} when the chassis enters a sensor (a breakable prop).
-  const result = { position: current.clone(), quaternion: currentQ.clone(), speed: 0, gear: 1, rpm: cfg.idle, wheels, slip: 0, events: [] }
+  const renderedWheels = wheels.map(w => ({ ...w }))
+  const result = { position: current.clone(), quaternion: currentQ.clone(), speed: 0, gear: 1, rpm: cfg.idle, wheels: renderedWheels, slip: 0, events: [], recoveryReason: '' }
   const before = new Vector3(), after = new Vector3()
   let damage = 0
   // Scratch objects, reused every step.
@@ -84,6 +92,30 @@ export async function createPhysics(options = {}) {
   const impulse = { x: 0, y: 0, z: 0 }, point = { x: 0, y: 0, z: 0 }
 
   let lastRearSlip = 0, gear = 0, reverse = false, shiftTimer = 0, rpm = cfg.idle, steerAngle = 0, disposed = false
+
+  let mode = drivingModes.Casual, automatic = true, assistance = true, lastShiftUp = false, lastShiftDown = false
+  let invertedTime = 0, stalledTime = 0, scraping = false
+  const impactedContacts = new Set()
+  const bodyRotation = new Quaternion(), axle = new Vector3(), hitNormal = new Vector3()
+  const probeOrigin = new Vector3(), worldUp = new Vector3(0, 1, 0)
+  const clearance = new RAPIER.Cuboid(0.99, 0.48, 2.30)
+  const isSolidSupport = c => !['wood', 'metal', 'stone', 'building'].includes(c.surface)
+
+  function canRecoverAt(at) {
+    if (!at || !Number.isFinite(at.yaw) || !['x', 'y', 'z'].every(k => Number.isFinite(at.position?.[k]))) return false
+    bodyRotation.setFromAxisAngle(worldUp, at.yaw)
+    probeOrigin.set(0, 0.19, 0.16).applyQuaternion(bodyRotation).add(at.position)
+    const filter = RAPIER.QueryFilterFlags.EXCLUDE_SENSORS
+    if (world.intersectionWithShape(probeOrigin, bodyRotation, clearance, filter, undefined, undefined, body)) return false
+    for (const w of wheels) {
+      probeOrigin.copy(w.mount).applyQuaternion(bodyRotation).add(at.position)
+      Object.assign(ray.origin, probeOrigin)
+      Object.assign(ray.dir, { x: 0, y: -1, z: 0 })
+      const hit = world.castRayAndGetNormal(ray, 1.8, true, filter, undefined, undefined, body)
+      if (!hit || hit.normal.y < 0.85 || hit.timeOfImpact < cfg.wheelRadius || !isSolidSupport(hit.collider)) return false
+    }
+    return true
+  }
 
   function reset(at) {
     const position = at?.position ?? spawn
@@ -97,15 +129,51 @@ export async function createPhysics(options = {}) {
     current.copy(position); previous.copy(position)
     currentQ.copy(rotation); oldQ.copy(rotation)
     gear = 0; reverse = false; shiftTimer = 0; rpm = cfg.idle; steerAngle = 0
+    result.events.length = 0
+    result.recoveryReason = ''
+    impactedContacts.clear()
+    invertedTime = stalledTime = lastRearSlip = damage = 0
+    scraping = false; body.setLinearDamping(0); body.setAngularDamping(0.05)
+    lastShiftUp = lastShiftDown = false
     result.speed = 0; result.gear = 1; result.rpm = cfg.idle; result.slip = 0
-    for (const w of wheels) Object.assign(w, { rotation: 0, steering: 0, contact: false, slip: 0, load: 0, spin: 0,
-      length: cfg.rest, compression: 0, compressionRate: 0, y: mountY - cfg.rest })
+    for (const w of wheels) Object.assign(w, { rotation: 0, steering: 0, contact: false, slip: 0, load: 0, radius: cfg.wheelRadius, spin: 0,
+      length: cfg.rest, compression: 0, compressionRate: 0, y: mountY - cfg.rest, priorY: mountY - cfg.rest, priorRotation: 0, priorSteering: 0 })
+  }
+
+  function shiftGear(direction) {
+    if (automatic || reverse) return
+    const next = clamp(gear + Math.sign(direction), 0, cfg.gearRatios.length - 1)
+    if (Number.isFinite(next) && gear !== next) { gear = next; shiftTimer = cfg.shiftTime }
   }
 
   function addImpulse(f, at, dt) {
     impulse.x = f.x * dt; impulse.y = f.y * dt; impulse.z = f.z * dt
     point.x = at.x; point.y = at.y; point.z = at.z
     body.applyImpulseAtPoint(impulse, point, true)
+  }
+
+  // The rolling circle is tangent to the hit plane. Simply subtracting a
+  // radius from an oblique ray leaves the tyre inside slopes and cambers.
+  function traceWheel(w, orientation, position) {
+    origin.copy(w.mount).applyQuaternion(orientation).add(position)
+    Object.assign(ray.origin, origin)
+    ray.dir.x = -up.x; ray.dir.y = -up.y; ray.dir.z = -up.z
+    if (up.y <= 0.18) return false
+    const hit = world.castRayAndGetNormal(ray, cfg.rest + cfg.wheelRadius * 1.8, true,
+      RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, body)
+    if (!hit || hit.normal.y < 0.35 || !isSolidSupport(hit.collider)) return false
+    hitNormal.copy(hit.normal)
+    const alignment = hitNormal.dot(up)
+    if (alignment < 0.55) return false
+    axle.set(Math.cos(w.steering), 0, -Math.sin(w.steering)).applyQuaternion(orientation)
+    const camber = hitNormal.dot(axle)
+    const extent = cfg.wheelRadius * Math.sqrt(Math.max(0, 1 - camber * camber))
+      + cfg.wheelHalfWidth * Math.abs(camber)
+    w.surfaceLength = hit.timeOfImpact - extent / alignment
+    if (w.surfaceLength > cfg.rest) return false
+    w.normal = hit.normal
+    w.hit.copy(origin).addScaledVector(up, -hit.timeOfImpact)
+    return true
   }
 
   function step(dt, input = {}, grip = 1) {
@@ -126,12 +194,12 @@ export async function createPhysics(options = {}) {
     // Brake held near standstill selects reverse; throttle selects drive again.
     if (!reverse && brakeIn > 0.05 && forwardSpeed < 0.6 && throttleIn < 0.05) reverse = true
     else if (reverse && throttleIn > 0.05 && forwardSpeed > -0.6) reverse = false
-    const pedal = reverse ? brakeIn : throttleIn
+    const pedal = (reverse ? brakeIn : throttleIn) * mode.power
     const service = reverse ? throttleIn : brakeIn
 
     // Steering: speed-sensitive lock with a rate limit; Ackermann split per wheel below.
     const lock = Math.max(cfg.minSteering, cfg.maxSteering / (1 + (speed / cfg.steeringFalloff) ** 2))
-    const targetSteer = clamp(input.steer || 0, -1, 1) * lock
+    const targetSteer = clamp(input.steer || 0, -1, 1) * lock * mode.steering
     steerAngle += clamp(targetSteer - steerAngle, -cfg.steeringRate * dt, cfg.steeringRate * dt)
 
     // Powertrain: automatic gearbox with shift interruption and a slipping clutch at launch.
@@ -140,7 +208,13 @@ export async function createPhysics(options = {}) {
     const coupled = wheelRpm * ratio * cfg.finalDrive
     rpm = Math.max(cfg.idle + pedal * 2600 * clamp(1 - speed / 6, 0, 1), coupled)
     shiftTimer = Math.max(0, shiftTimer - dt)
-    if (!reverse && shiftTimer === 0) {
+    if (!automatic && !reverse) {
+      if (input.shiftUp && !lastShiftUp) shiftGear(1)
+      if (input.shiftDown && !lastShiftDown) shiftGear(-1)
+    }
+    lastShiftUp = Boolean(input.shiftUp)
+    lastShiftDown = Boolean(input.shiftDown)
+    if (automatic && !reverse && shiftTimer === 0) {
       if (rpm > cfg.upshiftRpm && gear < cfg.gearRatios.length - 1) { gear++; shiftTimer = cfg.shiftTime }
       else if (gear > 0 && coupled < cfg.downshiftRpm * (pedal > 0.6 ? 1.15 : 0.8) &&
         wheelRpm * cfg.gearRatios[gear - 1] * cfg.finalDrive < cfg.upshiftRpm * 0.92) { gear--; shiftTimer = cfg.shiftTime * 0.7 }
@@ -162,22 +236,19 @@ export async function createPhysics(options = {}) {
 
     // Suspension: one ray per wheel along the chassis down axis.
     let contacts = 0
+    const tractionAssist = assistance ? clamp(cfg.tractionAssist * mode.traction, 0, 1) : 0
+    const stabilityAssist = assistance ? clamp(cfg.stabilityAssist * mode.stability, 0, 1) : 0
     for (const w of wheels) {
-      origin.copy(w.mount).applyQuaternion(currentQ).add(t)
-      ray.origin.x = origin.x; ray.origin.y = origin.y; ray.origin.z = origin.z
-      ray.dir.x = -up.x; ray.dir.y = -up.y; ray.dir.z = -up.z
-      // Sensors (breakable props) are not ground: they made wheels bump and the car jitter.
-      const h = world.castRayAndGetNormal(ray, cfg.rest + cfg.wheelRadius, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, body)
+      w.priorY = w.y
+      w.priorRotation = w.rotation
+      w.priorSteering = w.steering
       const previousLength = w.length
-      if (h) {
-        w.length = Math.max(cfg.rest - cfg.travel, h.timeOfImpact - cfg.wheelRadius)
-        w.contact = true
-        w.normal = h.normal
-        w.hit.copy(up).multiplyScalar(-h.timeOfImpact).add(origin)
+      w.contact = traceWheel(w, currentQ, t)
+      if (w.contact) {
+        w.length = Math.max(cfg.rest - cfg.travel, w.surfaceLength)
         contacts++
       } else {
         w.length = cfg.rest
-        w.contact = false
       }
       w.compression = cfg.rest - w.length
       w.compressionRate = (previousLength - w.length) / dt
@@ -192,7 +263,7 @@ export async function createPhysics(options = {}) {
     // Traction assist trims drive force the driven tyres cannot transmit, counting the
     // grip already used for cornering (previous step's loads and slip).
     let tractionScale = 1
-    if (cfg.tractionAssist > 0) {
+    if (tractionAssist > 0) {
       let available = 0
       for (const w of wheels) if (w.driven && w.contact) {
         const mu = cfg.grip * grip * (w.front ? 1 : cfg.rearGrip)
@@ -200,9 +271,9 @@ export async function createPhysics(options = {}) {
         available += mu * (w.load || w.static) * Math.sqrt(Math.max(0.05, 1 - cornering * cornering))
       }
       const demand = Math.abs(driveForce)
-      if (demand > available && available > 0) tractionScale = 1 - cfg.tractionAssist * (1 - available / demand)
+      if (demand > available && available > 0) tractionScale = 1 - tractionAssist * (1 - available / demand)
       // Past the slip peak the assist also backs off power, like a stability system.
-      if (lastRearSlip > 0.1) tractionScale *= 1 - cfg.stabilityAssist * clamp((lastRearSlip - 0.1) * 8, 0, 0.9)
+      if (lastRearSlip > 0.1) tractionScale *= 1 - stabilityAssist * clamp((lastRearSlip - 0.1) * 8, 0, 0.9)
     }
 
     let maxSlip = 0, rearSlip = 0
@@ -211,12 +282,24 @@ export async function createPhysics(options = {}) {
       const steer = w.front ? steerAngle * (1 + Math.sign(steerAngle) * (i % 2 ? -1 : 1) * 0.08) : 0
       w.steering = steer
       if (!w.contact) { w.slip = 0; w.load = 0; w.rotation += w.spin * dt; continue }
-      const springF = cfg.spring * w.compression
+      const springF = cfg.spring * (w.compression + 3 * Math.max(0, w.length - w.surfaceLength))
       const damperF = (w.compressionRate > 0 ? cfg.bump : cfg.rebound) * w.compressionRate
       const load = Math.max(0, springF + damperF + w.bar + downforce / 4)
       w.load = load
       force.copy(up).multiplyScalar(load)
       addImpulse(force, w.hit, dt)
+      // Rigid bump stop. Past full travel the tyre is pressed into the ground (a kerb, a step,
+      // a hard landing) and a spring cannot lift the body fast enough: wheels rendered up to
+      // 10 cm inside the road (tests/wheel-contact.spec.js). Like a contact constraint, remove
+      // the corner's approach speed and correct a fraction of the overlap each step.
+      const overlap = (cfg.rest - cfg.travel) - w.surfaceLength
+      if (overlap > 0) {
+        body.velocityAtPoint(w.hit, pointVel)
+        const approach = -pointVel.dot(up)
+        const cornerMass = cfg.massKg / 4
+        const lift = cornerMass * (Math.max(0, approach) + Math.min(overlap, 0.1) * 0.35 / dt)
+        if (lift > 0) { force.copy(up).multiplyScalar(lift / dt); addImpulse(force, w.hit, dt) }
+      }
 
       // Wheel frame on the ground plane.
       wheelFwd.copy(fwd).applyAxisAngle(up, steer)
@@ -280,14 +363,14 @@ export async function createPhysics(options = {}) {
     // so it never adds rotation and cannot overcorrect into the opposite slide.
     // Fades in with rear slip; a hard on/off threshold made the car weave.
     const engage = clamp((rearSlip - 0.03) / 0.09, 0, 1) * clamp((speed - 4) / 6, 0, 1)
-    if (cfg.stabilityAssist > 0 && contacts >= 3 && !input.handbrake && engage > 0) {
+    if (stabilityAssist > 0 && contacts >= 3 && !input.handbrake && engage > 0) {
       const reachable = cfg.grip * G / Math.max(speed, 1)
       const desired = clamp(Math.tan(steerAngle) * forwardSpeed / cfg.wheelbase, -reachable, reachable)
       const yawRate = angvel.dot(up)
       const excess = Math.sign(yawRate) === Math.sign(desired) || desired === 0
         ? Math.sign(yawRate) * Math.max(0, Math.abs(yawRate) - Math.abs(desired))
         : yawRate
-      torque.copy(up).multiplyScalar(-excess * engage * cfg.inertia.yaw * cfg.stabilityAssist * 4 * dt)
+      torque.copy(up).multiplyScalar(-excess * engage * cfg.inertia.yaw * stabilityAssist * 4 * dt)
       body.applyTorqueImpulse(torque, true)
     }
     lastRearSlip = rearSlip
@@ -311,7 +394,24 @@ export async function createPhysics(options = {}) {
     result.gear = reverse ? 'R' : gear + 1
     result.rpm = rpm
     result.slip = maxSlip
-    for (const w of wheels) w.y = mountY - w.length
+    // Sample the published wheel endpoints at the same time as the chassis.
+    // The solver contacts above belonged to the start of the fixed step.
+    up.set(0, 1, 0).applyQuaternion(currentQ)
+    for (const w of wheels) {
+      w.contact = traceWheel(w, currentQ, current)
+      w.y = mountY - (w.contact ? Math.max(cfg.rest - cfg.travel, w.surfaceLength) : cfg.rest)
+    }
+    invertedTime = up.y < 0.25 && result.speed < 6 ? invertedTime + dt : 0
+    // An overturned car scrapes to a stop on its roof or side. The body never sleeps (so it
+    // stays responsive while driving), so without this it kept rocking and sliding slowly.
+    const overturned = up.y < 0.25 && !wheels.some(w => w.contact)
+    if (overturned !== scraping) {
+      scraping = overturned
+      body.setLinearDamping(overturned ? 1.2 : 0)
+      body.setAngularDamping(overturned ? 4 : 0.05)
+    }
+    stalledTime = pedal > 0.45 && service < 0.1 && !input.handbrake && result.speed < 0.6 ? stalledTime + dt : 0
+    result.recoveryReason = invertedTime > 0.8 ? 'Overturned' : stalledTime > 2.5 ? 'Stuck' : ''
   }
 
   // Collision severity is the velocity change the contact caused this step, minus gravity.
@@ -319,9 +419,10 @@ export async function createPhysics(options = {}) {
     result.events.length = 0
     const jolt = Math.hypot(after.x - before.x, after.y - before.y + G * dt, after.z - before.z)
     events.drainContactForceEvents(e => {
+      if (e.collider1() !== chassis.handle && e.collider2() !== chassis.handle) return
       const other = e.collider1() === chassis.handle ? e.collider2() : e.collider1()
       const otherCollider = world.getCollider(other)
-      if (!otherCollider || jolt < 1.2) return
+      if (!otherCollider || jolt < 1.2 || impactedContacts.has(other)) return
       let point = null, normal = null
       world.contactPair(chassis, otherCollider, (manifold, flipped) => {
         if (point || manifold.numSolverContacts() === 0) return
@@ -332,11 +433,15 @@ export async function createPhysics(options = {}) {
         const s = flipped ? 1 : -1
         normal = { x: n.x * s, y: n.y * s, z: n.z * s }
       })
-      if (point) result.events.push({ type: 'impact', point, normal, severity: jolt, other })
+      if (point) {
+        impactedContacts.add(other)
+        result.events.push({ type: 'impact', point, normal, severity: jolt, other, surface: otherCollider.surface || 'unknown' })
+      }
     })
     events.drainCollisionEvents((h1, h2, started) => {
-      if (!started) return
+      if (h1 !== chassis.handle && h2 !== chassis.handle) return
       const other = h1 === chassis.handle ? h2 : h1
+      if (!started) { impactedContacts.delete(other); return }
       if (world.getCollider(other)?.isSensor()) result.events.push({ type: 'hit', handle: other })
     })
   }
@@ -344,12 +449,27 @@ export async function createPhysics(options = {}) {
   function pose(alpha = 1) {
     result.position.lerpVectors(previous, current, alpha)
     result.quaternion.slerpQuaternions(oldQ, currentQ, alpha)
+    for (let i = 0; i < wheels.length; i++) {
+      const w = wheels[i], render = renderedWheels[i]
+      render.contact = w.contact
+      render.load = w.load
+      render.slip = w.slip
+      render.normal = w.normal
+      render.length = w.length
+      render.compression = w.compression
+      render.y = (w.priorY ?? w.y) * (1 - alpha) + w.y * alpha
+      render.steering = (w.priorSteering || 0) * (1 - alpha) + w.steering * alpha
+      render.rotation = (w.priorRotation || 0) * (1 - alpha) + w.rotation * alpha
+    }
     return result
   }
-  return { world, body, step, reset, pose,
+  return { world, body, step, reset, pose, canRecoverAt, shiftGear,
+    setAssistance(value) { assistance = Boolean(value) },
+    setDrivingMode(name) { mode = drivingModes[name] || drivingModes.Casual },
+    setAutomatic(value) { automatic = Boolean(value) },
     /** 0 = pristine, 1 = wrecked; heavy damage costs engine power. */
     setDamage(d) { damage = clamp(d, 0, 1) },
     dispose() {
-    if (!disposed) { disposed = true; world.free() }
+    if (!disposed) { disposed = true; events.free(); world.free() }
   } }
 }

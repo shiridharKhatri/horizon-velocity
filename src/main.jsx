@@ -1,3 +1,4 @@
+import { DrivingSettings, RangeSetting, keyLabel } from "./DrivingSettings.jsx";
 import React, { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
@@ -442,6 +443,9 @@ function App() {
               <small className="osm">© OpenStreetMap contributors</small>
             )}
           </div>
+          {hud.recoveryReason && <button className="recoverHUD" onClick={() => game.current?.action("reset")}>
+            {hud.recoveryReason} · {keyLabel(prefs.bindings.reset?.[0] || "KeyR")} to recover and repair
+          </button>}
           <div className="gauge">
             <small>GEAR {hud.gear ?? 1}</small>
             <strong data-testid="speed" data-camera={hud.view ?? 0}>
@@ -482,13 +486,14 @@ function App() {
           )}
         </>
       )}
-      {gameView && prefs.debug && (
+      {gameView && (prefs.debug || prefs.physicsDebug) && (
         <pre className="debug">
           {hud.backend} · {hud.resolution}
           {"\n"}
           {hud.fps} FPS · {hud.ms?.toFixed(1)} ms{"\n"}
           {hud.calls} draws · {hud.tris} triangles{"\n"}
-          {hud.bodies} bodies · {hud.chunks} forest cells
+          {hud.bodies} bodies · {hud.chunks} chunks
+          {hud.diagnostics && "\n" + hud.diagnostics}
         </pre>
       )}
       {overlay && (
@@ -543,22 +548,7 @@ function App() {
                   </button>
                 </div>
                 {controls ? (
-                  <dl>
-                    {[
-                      ["Drive", "W A S D / arrows"],
-                      ["Handbrake", "Space"],
-                      ["Camera / headlights", "C / L"],
-                      ["Reset / fullscreen", "R / F"],
-                      ["Map / photo", "M / P"],
-                      ["Pause", "Esc"],
-                      ["Gamepad", "Triggers + left stick"],
-                    ].map(([a, b]) => (
-                      <div key={a}>
-                        <dt>{a}</dt>
-                        <dd>{b}</dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <DrivingSettings prefs={prefs} change={change} />
                 ) : (
                   <>
                     <label>
@@ -598,7 +588,7 @@ function App() {
                     </label>
                     <Atmosphere prefs={prefs} change={change} />
                     <label>
-                      Engine volume
+                      Master volume
                       <input
                         type="range"
                         min="0"
@@ -608,6 +598,10 @@ function App() {
                         onChange={(e) => change({ volume: +e.target.value })}
                       />
                     </label>
+                    <RangeSetting name="effectsVolume" title="Effects volume" prefs={prefs} change={change} />
+                    <RangeSetting name="damageIntensity" title="Cosmetic damage" prefs={prefs} change={change} />
+                    <label>Physics inspection<input type="checkbox" checked={prefs.physicsDebug}
+                      onChange={e => change({physicsDebug:e.target.checked})}/></label>
                     <label>
                       Performance overlay
                       <input

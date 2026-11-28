@@ -13,7 +13,8 @@ import { createTrack } from "../gameplay/track.js";
 import { createRace, updateRace, positionOf, standings } from "../gameplay/race.js";
 import { circuit, difficulties } from "../config/race.js";
 import { makeRivals } from "./rivals.js";
-import { createCameraRig } from "./camera.js";
+import { createPhysicsDebug } from "./physicsDebug.js";
+import { createCameraRig, cameraViews } from "./camera.js";
 import { createRenderPipeline } from "./render.js";
 import { createGrass } from "./grass.js";
 import { createEffects } from "./effects.js";
@@ -54,6 +55,9 @@ export async function createGame(host, settings, emit) {
     frame_ = null,
     grass = null,
     effects = null,
+    inspection = null,
+    impactCount = 0,
+    physicsMs = 0,
     wear = 0;
   const audio = new MotorSound(),
     q = new T.Quaternion(),
@@ -69,6 +73,8 @@ export async function createGame(host, settings, emit) {
     frame_?.dispose();
     grass?.dispose();
     effects?.dispose();
+    inspection?.dispose();
+    if (globalThis.__hv?.physics === physics) delete globalThis.__hv;
     world?.dispose();
     car?.dispose();
     physics?.dispose();
@@ -106,30 +112,38 @@ export async function createGame(host, settings, emit) {
       hitNormal = new T.Vector3();
     // Collisions from the last physics step: dents, sparks, sound, shake, broken props.
     function crashes() {
-      const events = physics.pose(1).events;
+      const hitPose = physics.pose(1);
+      const events = hitPose.events;
       if (!events.length) return;
+      car.root.position.copy(hitPose.position);
+      car.root.quaternion.copy(hitPose.quaternion);
       carVelocity.copy(physics.body.linvel());
-      const volume = settings.muted ? 0 : settings.volume;
+      const volume = settings.muted ? 0 : settings.volume * settings.effectsVolume;
       for (const e of events) {
         if (e.type === "hit") {
           const at = world.breakMarker(e.handle, carVelocity);
           if (!at) continue;
           hitPoint.set(at.x, at.y, at.z);
           effects.scatter(hitPoint, carVelocity);
-          audio.impact(4, volume);
-          wear = Math.min(1, wear + 0.004);
+          audio.impact(4, volume, "plastic");
+          wear = Math.min(1, wear + 0.004 * settings.damageIntensity);
           continue;
         }
         if (e.severity < 2.2) continue;
         hitPoint.set(e.point.x, e.point.y, e.point.z);
         hitNormal.set(e.normal.x, e.normal.y, e.normal.z);
-        for (const glass of car.impact(hitPoint, hitNormal, e.severity))
+        impactCount++;
+        const pan = -car.root.worldToLocal(hitPoint.clone()).x;
+        const material = e.surface || "metal";
+        for (const glass of car.impact(hitPoint, hitNormal, e.severity * settings.damageIntensity)) {
           effects.shatter(glass, carVelocity);
-        effects.impact(hitPoint, carVelocity, e.severity);
-        audio.impact(e.severity, volume);
+          audio.glass(volume, pan);
+        }
+        effects.impact(hitPoint, carVelocity, e.severity, material);
+        audio.impact(e.severity, volume, material, pan);
         rig.shake(Math.min(0.3, e.severity * 0.018));
-        wear = Math.min(1, wear + e.severity * 0.006);
-        physics.setDamage(wear);
+        wear = Math.min(1, wear + e.severity * 0.006 * settings.damageIntensity);
+
         emit("crash", { severity: e.severity, damage: wear });
       }
     }
@@ -148,6 +162,12 @@ export async function createGame(host, settings, emit) {
     }
     function configure(s) {
       settings = s;
+      input?.configure(s);
+      physics.setDrivingMode(s.drivingMode);
+      physics.setAssistance(s.assistance);
+      physics.setAutomatic(s.automatic);
+      if (s.physicsDebug && !inspection) inspection = createPhysicsDebug(scene, physics);
+      if (!s.physicsDebug && inspection) { inspection.dispose(); inspection = null; }
       adaptiveScale = 1;
       resize();
       frame_.configure(s.preset);
@@ -155,28 +175,40 @@ export async function createGame(host, settings, emit) {
       world.setShadowRange?.(frame_.shadowRange);
       car.paint(s.paint, s.finish);
     }
-    configure(settings);
     observer = new ResizeObserver(resize);
     observer.observe(host);
     function action(key) {
       if (mode === "drive" && key === "camera") {
-        view = (view + 1) % 3;
+        view = (view + 1) % cameraViews.length;
         rig.cut();
       }
       else if (mode === "drive" && key === "reset") {
+        let candidate;
         if (race) {
-          // Back onto the route at the current progress, facing the racing direction.
           const at = track.sample(playerS, spot);
-          physics.reset({ position: { x: at.x, y: at.y + 0.8, z: at.z }, yaw: at.yaw });
-        } else if (world.nearestRoad)
-          physics.reset(world.nearestRoad(physics.pose(1).position));
-        else physics.reset();
+          candidate = { position: { x: at.x, y: at.y + 0.8, z: at.z }, yaw: at.yaw };
+          if (!physics.canRecoverAt(candidate)) candidate = world.nearestRoad?.(at);
+        } else {
+          const pose = physics.pose(1), q = pose.quaternion;
+          const heading = Math.atan2(2 * (q.x * q.z + q.w * q.y), 1 - 2 * (q.x * q.x + q.y * q.y));
+          candidate = world.nearestRoad?.(pose.position, heading);
+        }
+        if (!candidate && world.nearestRoad) return;
+        physics.reset(candidate);
+        car.repair();
+        wear = 0;
+        input.clear();
+        acc = 0;
+        rig.cut();
+      } else if (mode === "drive" && (key === "shiftUp" || key === "shiftDown")) {
+        physics.shiftGear(key === "shiftUp" ? 1 : -1);
       } else if (key === "lights") {
         car.lights((lit = !lit));
       } else emit("action", key);
     }
     input = new Input(action);
     const rig = createCameraRig(camera);
+    configure(settings);
     // Distance from the car to the first solid object along the line to the camera.
     const clipRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
     function cameraClip(from, to) {
@@ -187,7 +219,7 @@ export async function createGame(host, settings, emit) {
       // Terrain is handled by the rig's ground clearance; testing it here as well made the
       // camera snap in and out on slopes, which looked like the car jittering.
       const hit = physics.world.castRay(clipRay, length, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, physics.body,
-        (c) => c.shape.type !== RAPIER.ShapeType.HeightField && c.parent() === null);
+        (c) => c.shape.type !== RAPIER.ShapeType.HeightField);
       return hit ? hit.timeOfImpact : length;
     }
     const gates = checkpoints(world.route);
@@ -240,10 +272,14 @@ export async function createGame(host, settings, emit) {
         if (mode === "drive") {
           acc += dt;
           while (acc >= 1 / 60) {
+            const startStep = inspection ? performance.now() : 0;
             physics.step(1 / 60, control, grip);
+            if (inspection) physicsMs = performance.now() - startStep;
             crashes();
-            if (world.underwater?.(physics.pose(1).position))
-              physics.reset(world.nearestRoad(physics.pose(1).position));
+            if (world.underwater?.(physics.pose(1).position)) {
+              const at = world.nearestRoad(physics.pose(1).position);
+              if (at) { physics.reset(at); rig.cut(); }
+            }
             acc -= 1 / 60;
             if (race && race.phase !== "finished") {
               const now = physics.pose(1).position;
@@ -272,6 +308,18 @@ export async function createGame(host, settings, emit) {
           mode === "drive" ? dt : 0,
         );
         world.update(p, clock);
+        const contact = pose.wheels.find(w => w.contact);
+        let surface = contact ? world.surfaceAt?.(contact.hit.x, contact.hit.z) || "asphalt" : "air";
+        if (settings.weather.endsWith("rain")) {
+          if (surface === "asphalt" || surface === "concrete") surface = "wet";
+          if (surface === "dirt") surface = "mud";
+        }
+        if (contact && mode === "drive") {
+          carVelocity.copy(physics.body.linvel());
+          effects.surface(contact.hit, carVelocity, surface, dt);
+        }
+        audio.surface(pose.speed, surface, mode === "drive" && !settings.muted ? settings.volume * settings.effectsVolume : 0, pose.slip);
+        inspection?.update(clock, pose);
         grass.update(camera.position);
         effects.update(mode === "drive" ? dt : 0, world.heightAt);
         if (race && pose.wheels.every((w) => w.contact)) {
@@ -295,6 +343,10 @@ export async function createGame(host, settings, emit) {
           zoom: mode === "showcase" ? 8.6 : zoom,
           groundAt: world.heightAt,
           clip: cameraClip,
+          cameraDistance: settings.cameraDistance,
+          cameraHeight: settings.cameraHeight,
+          cameraSensitivity: settings.cameraSensitivity,
+          reducedMotion: settings.reducedMotion,
         });
         grip =
           climate.update(settings, p, dt, clock) *
@@ -326,6 +378,12 @@ export async function createGame(host, settings, emit) {
         hudTime += dt;
         if (hudTime >= 0.12) {
           emit("hud", {
+            recoveryReason: pose.recoveryReason,
+            diagnostics: inspection && [
+              surface + " · " + physicsMs.toFixed(2) + " ms physics · " + impactCount + " impacts",
+              "Wheel travel (mm)  " + pose.wheels.map(w => w.contact ? Math.round(w.compression * 1000) : "air").join(" / "),
+              "Body up  " + (1 - 2 * (q.x * q.x + q.z * q.z)).toFixed(2),
+            ].join("\n"),
             speed: pose.speed,
             gear: pose.gear,
             rpm: pose.rpm,
