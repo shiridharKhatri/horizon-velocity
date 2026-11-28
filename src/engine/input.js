@@ -65,9 +65,10 @@ export class Input {
     const s = this.state
     const targetThrottle = Math.max(gas, key('throttle'))
     const targetBrake = Math.max(brake, key('brake'))
-    const targetSteer = Math.max(-1, Math.min(1, axis ? -axis * this.controllerSensitivity : (key('left') - key('right')) * this.sensitivity))
+    const keySteer = key('left') - key('right')
+    const targetSteer = Math.max(-1, Math.min(1, keySteer ? keySteer * this.sensitivity : -axis * this.controllerSensitivity))
     const returning = targetSteer === 0 || targetSteer * s.steer < 0
-    const steerBlend = rate((returning ? 36 : 28) - 16 * this.smoothing)
+    const steerBlend = rate((returning ? 42 : 34) - 16 * this.smoothing)
     s.steer += (targetSteer - s.steer) * steerBlend
     s.throttle += (targetThrottle - s.throttle) * rate(targetThrottle < s.throttle ? 50 : 22)
     s.brake += (targetBrake - s.brake) * rate(targetBrake < s.brake ? 50 : 32)

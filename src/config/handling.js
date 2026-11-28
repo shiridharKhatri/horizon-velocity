@@ -18,12 +18,12 @@ export const handling = Object.freeze({
   spring: 44000, // N/m
   bump: 3600, // N·s/m damping while compressing
   rebound: 5200, // N·s/m damping while extending
-  antiRollFront: 21000, // N/m per metre of left/right compression difference
-  antiRollRear: 9000, // softer rear bar keeps the car stable (mild understeer)
+  antiRollFront: 19000, // N/m per metre of left/right compression difference
+  antiRollRear: 10500, // balanced bar keeps turn-in crisp without tail-happiness
 
   // Tyres (simplified Pacejka)
   grip: 1.1, // peak friction coefficient on dry asphalt
-  rearGrip: 1.07, // wider rear tyres
+  rearGrip: 1.05, // slightly wider rear tyres
   tyreB: 9.5, // stiffness: peak lateral force near 8° slip
   tyreC: 1.75,
   tyreE: 0.6,
@@ -49,9 +49,9 @@ export const handling = Object.freeze({
 
   // Steering
   maxSteering: 0.56, // wheel angle at full lock (rad)
-  minSteering: 0.1, // full-input wheel angle at high speed, near the grip limit
-  steeringFalloff: 14, // m/s; lock = max / (1 + (v / falloff)^2)
-  steeringRate: 4.2, // rad/s the wheels can turn
+  minSteering: 0.11, // full-input wheel angle at high speed, near the grip limit
+  steeringFalloff: 15, // m/s; lock = max / (1 + (v / falloff)^2)
+  steeringRate: 4.5, // rad/s the wheels can turn
 
   // Aerodynamics
   dragArea: 0.82, // Cd·A in m²
@@ -63,7 +63,7 @@ export const handling = Object.freeze({
 })
 
 export const drivingModes = Object.freeze({
-  Casual: { power: 0.76, steering: 0.88, traction: 1.25, stability: 2 },
+  Casual: { power: 0.8, steering: 0.96, traction: 1.2, stability: 1.5 },
   Sport: { power: 1, steering: 1, traction: 1, stability: 1 },
   Simulation: { power: 1, steering: 1, traction: 0.18, stability: 0.15 }
 })
