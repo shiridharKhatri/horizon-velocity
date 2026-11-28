@@ -81,7 +81,7 @@ export async function createPhysics(options = {}) {
   // events: collisions this step. impact = {type, point, normal (world, pointing into the car), severity m/s};
   // hit = {type, handle} when the chassis enters a sensor (a breakable prop).
   const renderedWheels = wheels.map(w => ({ ...w }))
-  const result = { position: current.clone(), quaternion: currentQ.clone(), speed: 0, gear: 1, rpm: cfg.idle, wheels: renderedWheels, slip: 0, events: [], recoveryReason: '' }
+  const result = { position: current.clone(), quaternion: currentQ.clone(), speed: 0, gear: 1, rpm: cfg.idle, wheels: renderedWheels, slip: 0, events: [], recoveryReason: '', scrape: null }
   const before = new Vector3(), after = new Vector3()
   let damage = 0
   // Scratch objects, reused every step.
@@ -437,6 +437,16 @@ export async function createPhysics(options = {}) {
         impactedContacts.add(other)
         result.events.push({ type: 'impact', point, normal, severity: jolt, other, surface: otherCollider.surface || 'unknown' })
       }
+    })
+    // Sustained sliding contact for the scrape sound: the body touching anything (a wall, a
+    // barrier, or the road itself when overturned) while moving.
+    result.scrape = null
+    const slide = Math.hypot(after.x, after.z)
+    if (slide > 1) world.contactPairsWith(chassis, other => {
+      if (result.scrape) return
+      let touching = false
+      world.contactPair(chassis, other, m => { if (m.numSolverContacts() > 0) touching = true })
+      if (touching) result.scrape = { surface: other.surface || 'metal', speed: slide }
     })
     events.drainCollisionEvents((h1, h2, started) => {
       if (h1 !== chassis.handle && h2 !== chassis.handle) return

@@ -304,7 +304,49 @@ export async function makeCar(config = cars[0], onProgress) {
     root.add(mark);
     return center;
   }
+  // Door mirrors are part of the artist's body mesh. They are the only body vertices more than
+  // 0.98 m from the centreline, so collect those per side (car-local) and fold them about a
+  // vertical hinge at their inner edge when a side impact lands near them.
+  root.updateMatrixWorld(true);
+  inverseRoot.copy(root.matrixWorld).invert();
+  const mirrors = [-1, 1].map(side => ({ side, members: [], centre: new T.Vector3(), count: 0, folded: 0 }));
+  for (const mesh of bodywork) {
+    const pos = mesh.geometry.attributes.position, toRoot = new T.Matrix4().multiplyMatrices(inverseRoot, mesh.matrixWorld);
+    const picked = [[], []];
+    for (let i = 0; i < pos.count; i++) {
+      pointWorld.fromBufferAttribute(pos, i).applyMatrix4(toRoot);
+      if (Math.abs(pointWorld.x) < 0.98 || pointWorld.y < 0 || pointWorld.z < -0.2 || pointWorld.z > 1.2) continue;
+      const m = mirrors[pointWorld.x > 0 ? 1 : 0];
+      picked[pointWorld.x > 0 ? 1 : 0].push(i);
+      m.centre.add(pointWorld); m.count++;
+    }
+    picked.forEach((list, k) => { if (list.length) mirrors[k].members.push({ mesh, indices: list, toRoot }) });
+  }
+  for (const m of mirrors) if (m.count) m.centre.multiplyScalar(1 / m.count);
+  const hinge = new T.Vector3(), rotated = new T.Vector3(), toMesh = new T.Matrix4();
+  function foldMirror(m, angle) {
+    const target = Math.min(1.2, m.folded + angle);
+    const step = target - m.folded;
+    if (step <= 0.01) return;
+    m.folded = target;
+    hinge.set(m.side * 0.98, 0, m.centre.z);
+    // Negative about +y for the right mirror and positive for the left: both swing rearwards (−z).
+    const c = Math.cos(-step * m.side), s = Math.sin(-step * m.side);
+    for (const { mesh, indices, toRoot } of m.members) {
+      const geometry = privateGeometry(mesh), pos = geometry.attributes.position;
+      toMesh.copy(toRoot).invert();
+      for (const i of indices) {
+        rotated.fromBufferAttribute(pos, i).applyMatrix4(toRoot).sub(hinge);
+        const x = rotated.x * c - rotated.z * s, z = rotated.x * s + rotated.z * c; // swing backwards about +y
+        rotated.set(x, rotated.y, z).add(hinge).applyMatrix4(toMesh);
+        pos.setXYZ(i, rotated.x, rotated.y, rotated.z);
+      }
+      pos.needsUpdate = true; geometry.computeVertexNormals();
+    }
+  }
+
   function repair() {
+    for (const m of mirrors) m.folded = 0;
     for (const [mesh, stock] of damaged) {
       mesh.geometry.dispose();
       if (!Array.isArray(mesh.material) && mesh.material !== stock.material) mesh.material.dispose();
@@ -318,7 +360,7 @@ export async function makeCar(config = cars[0], onProgress) {
 
   return {
     root, name: fallback ? 'Horizon GT (procedural)' : config.name, fallback,
-    get damageState() { return {meshes: damaged.size, cracks: cracks.size}; },
+    get damageState() { return {meshes: damaged.size, cracks: cracks.size, mirrorsFolded: mirrors.filter(m => m.folded > 0).length}; },
     impact(point, normal, severity) {
       if (severity < 2) return [];
       root.updateMatrixWorld(true);
@@ -326,6 +368,8 @@ export async function makeCar(config = cars[0], onProgress) {
       const radius = Math.min(0.96, 0.38 + severity * 0.028);
       const depth = Math.min(0.13, (severity - 1) * 0.013);
       for (const mesh of bodywork) dent(mesh, point, normal, radius, depth);
+      pointLocal.copy(point).applyMatrix4(inverseRoot);
+      for (const m of mirrors) if (m.count && severity > 3 && pointLocal.distanceTo(m.centre) < 1.1) foldMirror(m, Math.min(1.2, (severity - 2) * 0.09));
       if (severity > 4.5) for (const mesh of lenses) breakLenses(mesh, point, radius * 0.86);
       return severity > 7 ? glazing.map(mesh => crackGlass(mesh, point, radius)).filter(Boolean) : [];
     },

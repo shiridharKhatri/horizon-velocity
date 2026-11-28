@@ -1,11 +1,15 @@
+// Kenney Impact Sounds (CC0), five recordings per family; playback rotates through them.
+const variations = (...families) => families.flatMap(f => [0, 1, 2, 3, 4].map(i => `${f}_00${i}`))
 const samples = {
-  metal: ['impactMetal_medium_002', 'impactMetal_heavy_000'],
-  wood: ['impactWood_heavy_000'],
-  plastic: ['impactGeneric_light_001'],
-  glass: ['impactGlass_heavy_000', 'impactGlass_heavy_001'],
-  gravel: ['impactMining_000'],
-  suspension: ['impactSoft_heavy_001'],
-  panel: ['impactTin_medium_001'],
+  metal: variations('impactMetal_heavy', 'impactMetal_medium'),
+  pole: variations('impactMetal_light'),
+  wood: variations('impactWood_heavy', 'impactWood_medium'),
+  fence: variations('impactPlank_medium'),
+  plastic: variations('impactGeneric_light'),
+  glass: variations('impactGlass_heavy', 'impactGlass_medium'),
+  gravel: variations('impactMining'),
+  suspension: variations('impactSoft_heavy', 'impactSoft_medium'),
+  panel: variations('impactPlate_heavy', 'impactPlate_medium', 'impactTin_medium'),
 }
 
 const surfaceProfiles = {
@@ -13,10 +17,16 @@ const surfaceProfiles = {
   grass: [1050, .14], mud: [270, .21], wet: [2400, .16]
 }
 
+// Scrape loop colour per contact family: [band centre Hz, resonance Q, loudness].
+const scrapeProfiles = { metal: [2300, 1.6, 0.55], pole: [2600, 1.8, 0.5], panel: [2000, 1.4, 0.55], gravel: [1250, 0.9, 0.5],
+  wood: [800, 1.1, 0.45], fence: [900, 1.2, 0.45], plastic: [1500, 1.0, 0.4], suspension: [520, 0.7, 0.5] }
+
 function contactFamily(material) {
+  if (/pole|lamp|sign/.test(material)) return 'pole'
+  if (/fence|gate/.test(material)) return 'fence'
   if (/wood|tree|trunk/.test(material)) return 'wood'
   if (/plastic|post|cone/.test(material)) return 'plastic'
-  if (/gravel|rock|stone|dirt/.test(material)) return 'gravel'
+  if (/gravel|rock|stone|dirt|wall|building/.test(material)) return 'gravel'
   if (/ground|asphalt|concrete|mud|grass|wet/.test(material)) return 'suspension'
   return 'metal'
 }
@@ -52,6 +62,7 @@ export class MotorSound {
         this.loadForest(this.ctx, this.abort.signal)
         this.loadImpacts(this.ctx, this.abort.signal)
         this.startTires()
+        this.startScrape()
       }
       await this.ctx.resume()
     } catch (error) {
@@ -121,6 +132,35 @@ export class MotorSound {
     this.tires.start()
   }
 
+  startScrape() {
+    const ctx = this.ctx
+    const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate)
+    const data = buffer.getChannelData(0)
+    // Gritty noise: random impulses over a rough floor, so a slide sounds like grinding.
+    for (let i = 0; i < data.length; i++) data[i] = (Math.random() * 2 - 1) * (Math.random() < 0.02 ? 1 : 0.35)
+    this.scrapeSource = ctx.createBufferSource()
+    this.scrapeSource.buffer = buffer
+    this.scrapeSource.loop = true
+    this.scrapeFilter = ctx.createBiquadFilter()
+    this.scrapeFilter.type = 'bandpass'
+    this.scrapeGain = ctx.createGain()
+    this.scrapeGain.gain.value = 0
+    this.scrapeSource.connect(this.scrapeFilter).connect(this.scrapeGain).connect(ctx.destination)
+    this.scrapeSource.start()
+  }
+
+  /** Continuous body scrape while the chassis slides against something (not a one-off hit). */
+  scrape(contact, volume) {
+    if (!this.scrapeGain) return
+    const t = this.ctx.currentTime
+    if (!contact || volume <= 0 || contact.speed < 1) { this.scrapeGain.gain.setTargetAtTime(0, t, 0.06); return }
+    const [frequency, q, loudness] = scrapeProfiles[contactFamily(contact.surface)] || scrapeProfiles.metal
+    this.scrapeFilter.frequency.setTargetAtTime(frequency * (0.85 + Math.min(0.4, contact.speed / 40)), t, 0.05)
+    this.scrapeFilter.Q.value = q
+    const flutter = 0.8 + Math.random() * 0.4
+    this.scrapeGain.gain.setTargetAtTime(volume * loudness * Math.min(1, contact.speed / 14) * flutter, t, 0.04)
+  }
+
   surface(speedKmh, material, volume, slip = 0) {
     if (!this.roadGain) return
     const [frequency, gain] = surfaceProfiles[material] || surfaceProfiles.asphalt
@@ -166,6 +206,7 @@ export class MotorSound {
     this.abort?.abort()
     this.forest?.stop()
     this.tires?.stop()
+    this.scrapeSource?.stop()
     this.buffers?.clear()
     this.oscillators?.forEach(oscillator => oscillator.stop())
     this.oscillators = null

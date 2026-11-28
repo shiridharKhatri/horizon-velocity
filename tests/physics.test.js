@@ -85,4 +85,25 @@ describe('road car', () => {
     expect(maxSpeed).toBeLessThan(0.1) // km/h
     expect(rock).toBeLessThan(0.01) // rad/s
   })
+  it('reports a sustained scrape against a wall while sliding along it, and none once clear', async () => {
+    await track()
+    // A long wall on the right, angled 6° into the car's path so the body grazes along it.
+    const wall = sim.world.createCollider(RAPIER.ColliderDesc.cuboid(0.2, 1.2, 60).setTranslation(-2.2, 1, 70)
+      .setRotation({ x: 0, y: Math.sin(0.05), z: 0, w: Math.cos(0.05) }))
+    wall.surface = 'wall'
+    advance(60)
+    let scraping = 0, surfaces = new Set(), impacts = 0
+    for (let i = 0; i < 480; i++) {
+      sim.step(FIXED_STEP, { throttle: 0.7, steer: -0.04 })
+      const p = sim.pose()
+      if (p.scrape) { scraping++; surfaces.add(p.scrape.surface) }
+      impacts += p.events.filter(e => e.type === 'impact').length
+    }
+    expect(scraping).toBeGreaterThan(30) // half a second or more of continuous contact
+    expect([...surfaces]).toEqual(['wall'])
+    expect(impacts).toBeLessThanOrEqual(2) // sustained contact is one hit, not a stream of hits
+    sim.reset()
+    sim.step(FIXED_STEP, {})
+    expect(sim.pose().scrape).toBe(null)
+  })
 })

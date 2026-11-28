@@ -103,7 +103,7 @@ export async function createGame(host, settings, emit) {
     scene.add(light, light.target, ambient);
     climate = atmosphere(scene, light, ambient);
     // Development-only inspection handle (stripped from production builds).
-    if (import.meta.env?.DEV) globalThis.__hv = { scene, camera, physics, get world() { return world }, get car() { return car } };
+    if (import.meta.env?.DEV) globalThis.__hv = { scene, camera, physics, RAPIER, get world() { return world }, get car() { return car } };
     frame_ = createRenderPipeline(renderer, scene, camera, light);
     grass = createGrass(scene, world.heightAt, world.grassAllowed);
     effects = createEffects(scene);
@@ -374,6 +374,10 @@ export async function createGame(host, settings, emit) {
           pose.rpm,
           mode === "drive" && !settings.muted ? settings.volume : 0,
         );
+        audio.scrape(
+          mode === "drive" ? pose.scrape : null,
+          settings.muted ? 0 : settings.volume * (settings.effectsVolume ?? 1),
+        );
         frame_.render();
         hudTime += dt;
         if (hudTime >= 0.12) {
@@ -424,6 +428,7 @@ export async function createGame(host, settings, emit) {
         frame = requestAnimationFrame(tick);
       } catch (e) {
         audio.update(0, 0);
+        audio.scrape(null, 0);
         emit("error", e.message);
       }
     }
@@ -453,7 +458,7 @@ export async function createGame(host, settings, emit) {
         input.clear();
         acc = 0;
         if (v === "drive") audio.start();
-        if (v === "paused") audio.update(0, 0);
+        if (v === "paused") { audio.update(0, 0); audio.scrape(null, 0); }
       },
       /** kind: false for free roam, "trial" or "circuit". */
       async start(kind) {

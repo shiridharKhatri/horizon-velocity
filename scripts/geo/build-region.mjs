@@ -1,7 +1,7 @@
 // Build a streamed, game-ready region from OpenStreetMap + a DEM.
 // Usage: node scripts/geo/build-region.mjs pokhara
 // Output: public/regions/<id>/manifest.json, chunks/<cx>_<cz>.json, distant.bin
-import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
 import { regionById } from '../../src/config/regions.js'
 import { createProjection, metresPerDegree } from '../../src/geo/projection.js'
 import { readOsm } from './osm.mjs'
@@ -262,6 +262,52 @@ log(`trees: ${trees.length / 4} (${mapped} in mapped forest/scrub, ${procedural}
 // Streams and rivers: ribbons draped on the terrain (visual only).
 const streams = features.filter(f => f.kind === 'waterway').map(f => ({ width: f.tags.waterway === 'river' ? 14 : 3, pts: densify(project(f.line), 6).map(v => +v.toFixed(1)) }))
 
+// Barriers and utility poles. OSM maps few of them here, so mapped ones are used exactly and
+// poles are also placed procedurally along roads (documented as an approximation).
+const BARRIER = { wall: [2, 0.25], city_wall: [3, 0.6], retaining_wall: [1.6, 0.35], fence: [1.5, 0.06], guard_rail: [0.75, 0.1], railing: [1.1, 0.06] }
+const barriers = [], poles = []
+let osmPoles = 0
+if (region.barriers && existsSync(region.barriers)) {
+  for (const e of JSON.parse(readFileSync(region.barriers, 'utf8')).elements) {
+    const t = e.tags || {}
+    if (e.type === 'way' && e.geometry && BARRIER[t.barrier]) {
+      const [defaultHeight, thickness] = BARRIER[t.barrier]
+      const pts = densify(project(e.geometry.map(g => [g.lat, g.lon])), 2)
+      if (!pts.some((v, i) => i % 2 === 0 && inside(v, pts[i + 1]))) continue
+      barriers.push({ kind: t.barrier, height: +(parseFloat(t.height) || defaultHeight).toFixed(2), thickness, pts: pts.map(v => +v.toFixed(2)) })
+    } else if (e.type === 'node' && (t.power === 'pole' || t.power === 'tower' || t.highway === 'street_lamp' || t.man_made === 'utility_pole')) {
+      const q = proj.toLocal(e.lat, e.lon)
+      if (!inside(q.x, q.z)) continue
+      poles.push({ x: q.x, z: q.z, height: t.highway === 'street_lamp' ? 6 : 9, kind: t.highway === 'street_lamp' ? 'lamp' : 'pole', source: 'osm' })
+      osmPoles++
+    }
+  }
+}
+const POLE_SPACING = 38, wires = []
+const maskAt = (x, z) => mask[Math.round(gz(z)) * N + Math.round(gx(x))]
+for (const r of roads) {
+  if (r.bridge || !['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.kind)) continue
+  let carried = POLE_SPACING * hash(r.id), previous = null
+  for (let k = 1; k < r.flat.length / 2; k++) {
+    const ax = r.flat[2 * k - 2], az = r.flat[2 * k - 1], bx = r.flat[2 * k], bz = r.flat[2 * k + 1]
+    const len = Math.hypot(bx - ax, bz - az)
+    carried += len
+    if (carried < POLE_SPACING) continue
+    carried = 0
+    const off = r.width / 2 + 1.2, x = bx + (bz - az) / len * off, z = bz - (bx - ax) / len * off
+    if (!inside(x, z, -2)) { previous = null; continue }
+    const m = maskAt(x, z)
+    if (m === MASK.road || m === MASK.building || m === MASK.water || poles.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 64)) { previous = null; continue }
+    const pole = { x, z, height: 9, kind: 'pole', source: 'procedural' }
+    poles.push(pole)
+    if (previous && Math.hypot(previous.x - x, previous.z - z) < POLE_SPACING * 1.8) wires.push([previous, pole])
+    previous = pole
+  }
+}
+for (const p of poles) p.y = sampleGrid(height, p.x, p.z)
+for (const b of barriers) b.base = Array.from({ length: b.pts.length / 2 }, (_, k) => +sampleGrid(height, b.pts[2 * k], b.pts[2 * k + 1]).toFixed(2))
+log(`barriers: ${barriers.length} (${barriers.map(b => b.kind).join(', ')}), poles: ${poles.length} (${osmPoles} from OSM), wire spans: ${wires.length}`)
+
 // --- chunks --------------------------------------------------------------------------
 rmSync(out, { recursive: true, force: true })
 mkdirSync(`${out}/chunks`, { recursive: true })
@@ -274,7 +320,7 @@ for (let cz = 0; cz < chunksPerSide; cz++) for (let cx = 0; cx < chunksPerSide; 
     const src = (cz * (per - 1) + j) * N + cx * (per - 1) + i
     h[j * per + i] = height[src]; m[j * per + i] = mask[src]
   }
-  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [] })
+  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [], barriers: [], poles: [], wires: [] })
 }
 const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * chunksPerSide + cx] }
 // Send each intersected tile its road segments. Tangents continue across tile bounds;
@@ -303,6 +349,10 @@ for (const r of roads) {
 }
 for (const b of buildings) { const c = bounds(b.ring); chunkAt((c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2).buildings.push(b) }
 for (let i = 0; i < trees.length; i += 4) chunkAt(trees[i], trees[i + 2]).trees.push(...trees.slice(i, i + 4))
+for (const b of barriers) chunkAt(b.pts[0], b.pts[1]).barriers.push(b)
+for (const p of poles) chunkAt(p.x, p.z).poles.push(+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2), p.height, p.kind === 'lamp' ? 1 : 0)
+// Wire spans: top-of-pole to top-of-pole, owned by the chunk at the span's midpoint.
+for (const [a, b] of wires) chunkAt((a.x + b.x) / 2, (a.z + b.z) / 2).wires.push(...[a.x, a.y + a.height - 0.4, a.z, b.x, b.y + b.height - 0.4, b.z].map(v => +v.toFixed(2)))
 for (const c of chunks) writeFileSync(`${out}/chunks/${c.cx}_${c.cz}.json`, JSON.stringify(c))
 
 // --- distant terrain (whole DEM tile from a COG overview, visual only) ---------------
@@ -334,11 +384,11 @@ const manifest = {
   bounds: { southWest: geoOf(-half, half), northEast: geoOf(half, -half) },
   elevation: { min: +minH.toFixed(1), max: +maxH.toFixed(1) },
   spawn: { ...spawn, ...geoOf(spawn.x, spawn.z) },
-  chunks: chunks.map(c => ({ cx: c.cx, cz: c.cz, file: `chunks/${c.cx}_${c.cz}.json`, roads: c.roads.length, buildings: c.buildings.length, trees: c.trees.length / 4 })),
+  chunks: chunks.map(c => ({ cx: c.cx, cz: c.cz, file: `chunks/${c.cx}_${c.cz}.json`, roads: c.roads.length, buildings: c.buildings.length, trees: c.trees.length / 4, barriers: c.barriers.length, poles: c.poles.length / 5 })),
   lakes, streams,
   mapRoads: roads.map(r => ({ kind: r.kind, pts: r.flat.filter((_, i) => i % 4 < 2).map(v => +v.toFixed(0)) })),
   distant: { file: 'distant.bin', cols, rows, west: far.west + far.dLon * step / 2, north: far.north - far.dLat * step / 2, dLon: far.dLon * step, dLat: far.dLat * step },
-  stats: { roads: roads.length, buildings: buildings.length, buildingsWithHeight: tagged, trees: trees.length / 4, treesMapped: mapped, treesProcedural: procedural, terracedCells: terraced },
+  stats: { roads: roads.length, buildings: buildings.length, buildingsWithHeight: tagged, trees: trees.length / 4, treesMapped: mapped, treesProcedural: procedural, terracedCells: terraced, barriers: barriers.length, poles: poles.length, polesFromOsm: osmPoles, wireSpans: wires.length },
   sources: [
     { data: 'Roads, buildings, water, land cover', name: 'OpenStreetMap', licence: 'ODbL 1.0', attribution: '© OpenStreetMap contributors', url: 'https://www.openstreetmap.org/copyright', retrieved: JSON.parse(readFileSync(region.osm, 'utf8')).osm3s?.timestamp_osm_base },
     { data: 'Elevation', name: region.dem.name, licence: 'Copernicus DEM GLO-30 licence (free, worldwide, with attribution)', attribution: '© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved', url: region.dem.source }
@@ -347,6 +397,7 @@ const manifest = {
     'Building heights: OSM height/levels where tagged, otherwise 1–5 floors estimated from footprint area',
     'Untagged road surfaces are assumed asphalt; road widths are per-class defaults unless width is tagged',
     'Farmland terraces, lake depth and trees outside mapped forest/scrub are procedural',
+    'Utility poles every 38 m along main and residential roads (and their wires) are procedural; OSM maps only 2 poles here. Walls and fences are OSM-mapped only',
     'Copernicus DEM is a surface model: some tree and building heights are included in the terrain'
   ]
 }

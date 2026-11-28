@@ -49,6 +49,14 @@ function facadeMaterial() {
   return m
 }
 
+// Metal fence: vertical bars cut from a thin panel with an alpha mask (u = metres along).
+function fenceMaterial() {
+  const m = new T.MeshStandardNodeMaterial({ color: 0x45494b, metalness: 0.6, roughness: 0.5, side: T.DoubleSide, alphaTest: 0.5, flatShading: true })
+  const bars = step(fract(uv().x.mul(7)), 0.22), rails = step(fract(uv().y.mul(1.4)), 0.08)
+  m.opacityNode = max(bars, rails)
+  return m
+}
+
 function waterMaterial() {
   // Phewa's water is a deep green-blue; reflections strengthen toward the horizon (Fresnel)
   // instead of the whole surface mirroring the pale sky.
@@ -90,6 +98,10 @@ export async function makeGeoWorld(scene, physics, region) {
     yellow: new T.MeshStandardNodeMaterial({ color: 0xd9b443, roughness: 0.8 }),
     facade: facadeMaterial(),
     roof: new T.MeshStandardNodeMaterial({ color: 0x8f8b84, roughness: 0.95, map: rock }),
+    wall: new T.MeshStandardNodeMaterial({ color: 0xcfc4b2, roughness: 0.95, map: rock, flatShading: true, side: T.DoubleSide }),
+    fence: fenceMaterial(),
+    pole: new T.MeshStandardNodeMaterial({ color: 0xb4b0a6, roughness: 0.9, map: rock }),
+    wire: new T.LineBasicMaterial({ color: 0x1b1c1d }),
     water: waterMaterial(),
     bark: new T.MeshStandardMaterial({ color: 0x3f342b, roughness: 0.95 }),
     rail: new T.MeshStandardMaterial({ color: 0xa3a8a3, metalness: 0.6, roughness: 0.45 })
@@ -107,6 +119,9 @@ export async function makeGeoWorld(scene, physics, region) {
   const foliage = pineGeometry(seeded()), foliageFar = pineGeometry(seeded(), 6)
   const TREE_LOD = 420
   const trunk = new T.CylinderGeometry(0.5, 1, 1, 7)
+  // Tapered concrete distribution pole (base at y = 0, unit height) and a steel crossarm.
+  const poleShaft = new T.CylinderGeometry(0.1, 0.15, 1, 6).translate(0, 0.5, 0)
+  const poleArm = new T.BoxGeometry(1.5, 0.08, 0.08)
   const sky = await loadSky(scene)
   // Thin haze: the Himalaya is 30–45 km away and must stay visible.
   scene.fog = new T.FogExp2(0xa3b4c4, 0.00004)
@@ -258,6 +273,84 @@ export async function makeGeoWorld(scene, physics, region) {
     return out
   }
 
+  // Mapped walls and fences: a box per 2 m segment along the line, standing on the terrain
+  // and extending 0.4 m into it so slopes never leave a gap. The same mesh is the collider.
+  function barrierMeshes(c) {
+    const out = []
+    for (const kind of ['wall', 'fence']) {
+      const pos = [], uvs = [], index = []
+      for (const b of c.barriers || []) {
+        const fence = !/wall/.test(b.kind)
+        if (fence !== (kind === 'fence')) continue
+        const half = b.thickness / 2
+        let u = 0
+        for (let k = 0; k < b.pts.length / 2 - 1; k++) {
+          const ax = b.pts[2 * k], az = b.pts[2 * k + 1], bx = b.pts[2 * k + 2], bz = b.pts[2 * k + 3]
+          const len = Math.hypot(bx - ax, bz - az) || 1, nx = (bz - az) / len * half, nz = -(bx - ax) / len * half
+          const y0 = Math.min(b.base[k], b.base[k + 1]) - 0.4, ya = b.base[k] + b.height, yb = b.base[k + 1] + b.height
+          const v = pos.length / 3
+          // 8 corners: left/right faces, then top.
+          for (const [x, z, s] of [[ax, az, 1], [bx, bz, 1], [bx, bz, -1], [ax, az, -1]]) {
+            pos.push(x + nx * s, y0, z + nz * s, x + nx * s, x === ax ? ya : yb, z + nz * s)
+            const uu = x === ax ? u : u + len
+            uvs.push(uu, 0, uu, b.height + 0.4)
+          }
+          // faces: side A (0-1-2-3 as bottom/top pairs), side B, top, ends
+          const q = (a, b2, c2, d) => index.push(v + a, v + b2, v + c2, v + a, v + c2, v + d)
+          q(0, 2, 3, 1); q(4, 6, 7, 5); q(1, 3, 5, 7); q(6, 0, 1, 7); q(2, 4, 5, 3)
+          u += len
+        }
+      }
+      if (!index.length) continue
+      const g = new T.BufferGeometry()
+      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2))
+      g.setIndex(index); g.computeVertexNormals()
+      const m = new T.Mesh(g, materials[kind]); m.castShadow = m.receiveShadow = true
+      m.userData.solidSurface = kind
+      out.push(m)
+    }
+    return out
+  }
+
+  // Concrete utility poles (and lamps) with a crossarm turned across their wire run, plus
+  // three sagging conductors per span. Wires are visual only.
+  function poleMeshes(c) {
+    const p = c.poles || [], n = p.length / 5
+    if (!n) return []
+    const shaft = new T.InstancedMesh(poleShaft, materials.pole, n), arm = new T.InstancedMesh(poleArm, materials.pole, n)
+    const d = new T.Object3D(), w = c.wires || []
+    const armYaw = (x, z) => {
+      for (let i = 0; i < w.length; i += 6) for (const o of [0, 3]) if (Math.abs(w[i + o] - x) < 0.05 && Math.abs(w[i + o + 2] - z) < 0.05)
+        return Math.atan2(w[i + 3 - o] - w[i + o], w[i + 5 - o] - w[i + o + 2]) + Math.PI / 2
+      return 0
+    }
+    for (let i = 0; i < n; i++) {
+      const [x, y, z, h] = p.slice(i * 5, i * 5 + 4)
+      d.position.set(x, y - 0.3, z); d.rotation.set(0, 0, 0); d.scale.set(1, h + 0.3, 1); d.updateMatrix(); shaft.setMatrixAt(i, d.matrix)
+      d.position.set(x, y + h - 0.45, z); d.rotation.set(0, armYaw(x, z), 0); d.scale.set(1, 1, 1); d.updateMatrix(); arm.setMatrixAt(i, d.matrix)
+    }
+    for (const m of [shaft, arm]) { m.castShadow = true; m.receiveShadow = true; m.computeBoundingSphere() }
+    const lines = []
+    for (let i = 0; i < w.length; i += 6) {
+      const [ax, ay, az, bx, by, bz] = w.slice(i, i + 6), len = Math.hypot(bx - ax, bz - az)
+      const px = -(bz - az) / len, pz = (bx - ax) / len, sag = 0.3 + 0.0005 * len * len
+      for (const off of [-0.6, 0, 0.6]) {
+        let prev = null
+        for (let k = 0; k <= 8; k++) {
+          const t = k / 8, pt = [ax + (bx - ax) * t + px * off, ay + (by - ay) * t - sag * 4 * t * (1 - t), az + (bz - az) * t + pz * off]
+          if (prev) lines.push(...prev, ...pt)
+          prev = pt
+        }
+      }
+    }
+    const out = [shaft, arm]
+    if (lines.length) {
+      const g = new T.BufferGeometry(); g.setAttribute('position', new T.Float32BufferAttribute(lines, 3))
+      out.push(new T.LineSegments(g, materials.wire))
+    }
+    return out
+  }
+
   function treeMeshes(c) {
     const t = c.trees, n = t.length / 4
     if (!n) return []
@@ -311,6 +404,10 @@ export async function makeGeoWorld(scene, physics, region) {
       add(RAPIER.ColliderDesc.trimesh(g.attributes.position.array, Uint32Array.from(g.index.array),
         RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7), surface)
     }
+    for (let i = 0; i < (c.poles || []).length; i += 5) {
+      const [x, y, z, h] = c.poles.slice(i, i + 4)
+      add(RAPIER.ColliderDesc.cylinder((h + 0.3) / 2, 0.15).setTranslation(x, y - 0.3 + (h + 0.3) / 2, z).setFriction(0.6), 'pole')
+    }
     for (let i = 0; i < c.trees.length; i += 4) {
       const [x,y,z,h] = c.trees.slice(i,i+4)
       add(RAPIER.ColliderDesc.cylinder(h*0.28, h*0.026).setTranslation(x,y+h*0.27,z), 'wood')
@@ -332,9 +429,9 @@ export async function makeGeoWorld(scene, physics, region) {
     try {
       const data = await (await fetch(root + c.file)).json()
       if (c.state !== 'loading') return
-      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees })
+      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [] })
       const roads = roadMeshes(c)
-      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...treeMeshes(c)]
+      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c), ...treeMeshes(c)]
       for (const m of c.meshes) group.add(m)
       c.state = 'ready'
     } catch (error) {
@@ -430,7 +527,7 @@ export async function makeGeoWorld(scene, physics, region) {
       group.traverse(o => o.geometry?.dispose())
       scene.remove(group)
       for (const m of Object.values(materials)) m.dispose()
-      needles.dispose(); foliage.dispose(); foliageFar.dispose(); trunk.dispose()
+      needles.dispose(); foliage.dispose(); foliageFar.dispose(); trunk.dispose(); poleShaft.dispose(); poleArm.dispose()
       for (const t of textures) t.dispose()
       sky?.dispose()
       scene.environment = null; scene.background = null; scene.fog = null

@@ -9,7 +9,8 @@ test('imported tires follow the proving-ground bump and contacted panels retain 
     document.querySelector('button').onclick = () => course.audio.start()
   })
   await page.getByRole('button').click()
-  await expect.poll(() => page.evaluate(() => course.audio.buffers?.size)).toBe(9)
+  // Every Kenney impact recording listed in src/engine/audio.js (15 families × 5) decodes.
+  await expect.poll(() => page.evaluate(() => course.audio.buffers?.size)).toBe(75)
   const bump = await page.evaluate(() => {
     document.querySelector('button').remove()
     const result = course.advance(10.4, 30)
@@ -33,5 +34,5 @@ test('imported tires follow the proving-ground bump and contacted panels retain 
   expect(collision.damage.meshes).toBeGreaterThan(0)
   await page.locator('canvas').screenshot({path: info.outputPath('collision-damage.png')})
   expect(await page.evaluate(() => course.car.damageState)).toEqual(collision.damage)
-  expect(await page.evaluate(() => {course.car.repair(); return course.car.damageState})).toEqual({meshes:0,cracks:0})
+  expect(await page.evaluate(() => {course.car.repair(); return course.car.damageState})).toEqual({meshes:0,cracks:0,mirrorsFolded:0})
 })

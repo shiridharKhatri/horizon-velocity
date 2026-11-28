@@ -22,7 +22,9 @@ export const regions = Object.freeze([
       source: 'https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N28_00_E083_00_DEM/Copernicus_DSM_COG_10_N28_00_E083_00_DEM.tif',
       name: 'Copernicus DEM GLO-30, tile N28 E083'
     },
-    osm: 'data/raw/pokhara-osm.json'
+    osm: 'data/raw/pokhara-osm.json',
+    // Walls, fences, power poles and street lamps (separate Overpass query; see docs/GEODATA.md).
+    barriers: 'data/raw/pokhara-barriers.json'
   }
 ])
 

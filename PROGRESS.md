@@ -21,6 +21,38 @@ Running browser tests needs the cached Chromium build (the pinned 1255 build is 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE="$HOME/Library/Caches/ms-playwright/chromium-1254/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npx playwright test --project=chromium
 ```
 
+## Milestone 2: environmental collisions, damage and collision audio — 2026-11-29
+
+### Collisions
+- **New Pokhara objects:**
+  - **OSM barriers** (`data/raw/pokhara-barriers.json`, separate Overpass query): only 5 walls, 2 fences and 2 power poles are mapped in this box. Built exactly where mapped, as wall and fence geometry standing on the terrain (fences have see-through bars).
+  - **Procedural utility poles:** a 9 m tapered concrete pole every 38 m along main and residential roads, 1.2 m beyond the edge, never on a road, building or water, with a crossarm and three sagging conductors per span. 505 poles (2 from OSM), 276 wire spans; documented in the manifest `approximations`.
+- **Colliders:** walls and fences use a triangle-mesh collider built from the rendered geometry; poles use cylinders. Both stream with their chunk. Wires are visual only. Building colliders were already exact (Astra: triangle meshes from the rendered walls and roofs).
+- **Fixed:** `loadChunk` copied chunk fields one by one, so new chunk data was silently dropped. It now includes barriers, poles and wires.
+- **Debug view:** Astra's Settings → "Physics inspection" (`physicsDebug.js`) draws every nearby Rapier collider and the wheel contacts, so the new objects show up there.
+- **Test** `tests/collisions.spec.js`: on real Pokhara objects, with a car-width clear approach checked by physics rays, full throttle into a pole (36 km/h), a tree (34 km/h) and a building (20 km/h). All stop the car and none is passed through.
+
+### Damage
+- **Door mirrors fold** back and in on side impacts near them (up to about 70°). The mirrors are part of the artist's `body` mesh, so they're identified as the body vertices more than 0.98 m from the centreline. Repair restores them. Test: `tests/damage-mirror.spec.js`.
+- Existing (Astra), unchanged: localized dents with scuff shading, broken light lenses, glass cracks, dust, sparks and debris, persistence until R or repair.
+
+### Collision audio
+- **Variations:** 66 more Kenney Impact Sounds (CC0) downloaded from the same pinned GitHub mirror Astra used. Each is verified as Ogg and recorded with its SHA-256 in `public/assets/audio/impact/manifest.json`. That's 75 recordings in 15 families of 5; playback rotates through them with pitch and pan variation.
+- **New families:** `pole` (light metal) and `fence` (plank); walls and buildings use the stone family.
+- **Scrape loop:** physics reports sustained body contact (`pose.scrape = {surface, speed}`), and the audio plays a band-passed grinding noise pitched by material, with volume following sliding speed. Discrete impacts stay deduplicated per contact, so a wall graze is at most two hits plus a scrape. Test: `tests/physics.test.js` "sustained scrape".
+
+### Measured
+- `npm test`: 35/35. Playwright Chromium: 14/14.
+- Pokhara frame profile with poles and wires: 56.5 FPS mean (p95 33 ms), 293 draws, 3.0 M triangles.
+
+### Known issues
+- Real Lakeside compound walls, street lamps and signs are almost entirely unmapped in OSM, so they're still missing. Milestone 3 (the Lakeside street section) should add them from reference imagery.
+- The scrape sound is synthesized: there's no CC0 scrape recording in the Kenney pack.
+- Wires have no collision; this is deliberate.
+
+### Next milestone
+3. Reconstruct a detailed 300–500 m Lakeside street section (references, Nepali architecture, storefronts, walls, signage, lamps).
+
 ## Physics milestone: wheels, chassis, rollover, controls — 2026-11-29 (continues Astra)
 
 Started from checkpoint `250e67a` plus Astra's uncommitted work, all of which was kept.

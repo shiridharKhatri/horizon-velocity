@@ -82,7 +82,9 @@ Raw downloads are kept in `data/raw/`, which is git-ignored:
 - All trees use the same pine model. Chir pine does grow in these hills, but the broadleaf species are not represented.
 - Copernicus GLO-30 is a *surface* model: canopy and roofs are partly baked into the heights. Roads are flattened, but forest areas can sit a few metres high.
 - Building facades, roofs and shop fronts are procedural. Individual buildings are not modelled.
-- Not yet built: road signs, utility poles, retaining walls (beyond terrace steps) and bridge railings.
+- **Walls and fences:** only those mapped in OSM (5 walls, 2 fences in this box), from `data/raw/pokhara-barriers.json` (Overpass: `barrier`, `power`, `highway=street_lamp`, `man_made=utility_pole`).
+- **Utility poles:** procedural, every 38 m along main and residential roads, with sagging wires. OSM maps only 2 poles here. 505 poles in total.
+- Not yet built: road signs, street lamps (none mapped), retaining walls (beyond terrace steps) and bridge railings.
 
 ## Verification (`npm run verify:region pokhara`)
 
