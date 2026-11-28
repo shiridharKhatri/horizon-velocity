@@ -33,7 +33,9 @@ export const regions = Object.freeze([
       bounds: { x0: 380, x1: 720, z0: -90, z1: 420 },
       corridor: 45,
       pois: 'data/raw/lakeside-pois.json',
-      boats: { near: { x: 535, z: 577 }, count: 32 }
+      boats: { near: { x: 535, z: 577 }, count: 32 },
+      // Paved lakeside walk with willows along Phewa's shore beside the section, and Barahi ghat.
+      promenade: { bounds: { x0: 250, x1: 720, z0: -120, z1: 700 }, width: 4, inland: 2, ghat: { x: 344, z: 570 } }
     }
   }
 ])

@@ -79,7 +79,10 @@ Raw downloads are kept in `data/raw/`, which is git-ignored:
 - About 99% of buildings have no height tag in OSM and get 1–5 floors estimated from footprint area.
 - Untagged roads are assumed asphalt; widths are per-class defaults.
 - Terraces, lake depth and trees outside mapped forest and scrub are procedural.
-- All trees use the same pine model. Chir pine does grow in these hills, but the broadleaf species are not represented.
+- Tree species are not mapped. Trees are split by altitude between chir pine and a generic broadleaf crown standing in for sal, chilaune and similar: 85% broadleaf below about 950 m, 15% above about 1350 m.
+- **Lakeshore** (`section.promenade`): the promenade follows the OSM Phewa outline 2 m inland. The willow spacing and the size and position of Barahi ghat are approximate, taken from the reference photos.
+- **Lake water** is a planar reflection with procedural ripples. Its depth and colour are not measured.
+- **Haze** is a height and distance fog tuned against the reference photos, not measured visibility.
 - Copernicus GLO-30 is a *surface* model: canopy and roofs are partly baked into the heights. Roads are flattened, but forest areas can sit a few metres high.
 - Building facades, roofs and shop fronts are procedural. Individual buildings are not modelled.
 - **Walls and fences:** only those mapped in OSM (5 walls, 2 fences in this box), from `data/raw/pokhara-barriers.json` (Overpass: `barrier`, `power`, `highway=street_lamp`, `man_made=utility_pole`).
@@ -120,7 +123,7 @@ Configured in `src/config/regions.js` (`section`); built by the pipeline and `sr
   - rooftop black water tanks on stands, stair rooms and rebar stubs;
   - plaster tinted from a Lakeside palette, with exposed brick on some houses.
 - **Street:** paved sidewalks from the black-and-white striped kerb to the shopfronts, up to 6 m wide, stopping at side streets; white centre dashes; street lamps; utility poles and wires.
-- **Lake:** 32 wooden rowing boats near Barahi ghat, mostly blue with some red, pulled up on the shore or moored just off it. Boats on the shore are solid.
+- **Lake:** 32 wooden rowing boats near Barahi ghat, mostly blue with some red, pulled up on the shore or moored just off it. Boats are dynamic physics bodies that float, bob on waves, and can be pushed into the lake.
 - **POI data:** `data/raw/lakeside-pois.json` (Overpass, ODbL): 884 named places, 298 with Nepali names.
 - **Approximations:** facade layout (bays, balconies, awnings, tanks) is procedural, seeded per building, not modelled from each real building; signboard colours follow the business type, not the real sign.
 

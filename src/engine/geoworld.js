@@ -1,14 +1,17 @@
 import * as T from 'three/webgpu'
 import RAPIER from '@dimforge/rapier3d-compat'
-import { attribute, positionWorld, uv, vec2 as vec2u, vec3, float, fract, floor, step, mix, smoothstep, mx_noise_float, time, bumpMap, hash, max, texture as sampleTexture } from 'three/tsl'
+import { fog, uniform, exp, positionView, reflector, cameraPosition, normalize, pow, attribute, positionWorld, uv, vec2 as vec2u, vec3, float, fract, floor, step, mix, smoothstep, mx_noise_float, time, bumpMap, hash, max, texture as sampleTexture } from 'three/tsl'
 import { createProjection, curvatureDrop } from '../geo/projection.js'
 import { terrainHeight, buildRoadSurfaces } from '../geo/road-surface.js'
-import { pineGeometry, needleMaterial, terrainMaterial, loadSky } from './nature.js'
+import { pineGeometry, needleMaterial, terrainMaterial, loadSky, broadleafGeometry, broadTrunkGeometry, leafTexture, barkMaterial } from './nature.js'
 import { createLakesideKit } from './lakeside.js'
 
+// Objects on this layer also appear in the lake's planar reflection; small detail (grass,
+// wires, signs, railings, markings) is skipped there, which keeps the mirror pass cheap.
+export const REFLECT = 2
 // Streaming radii in metres from the player.
 const LOAD = 950, UNLOAD = 1250, COLLIDE = 620, COLLIDE_DROP = 760
-const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6 }
+const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6, pavement: 7 }
 // Typical exterior paint colours seen on Pokhara houses and hotels.
 // Exterior paints seen along Lakeside (reference photos): off-whites and creams, plus the
 // saturated greens, reds, yellows and blues of hotels and shops.
@@ -72,13 +75,44 @@ function fenceMaterial() {
   return m
 }
 
-function waterMaterial() {
-  // Phewa's water is a deep green-blue; reflections strengthen toward the horizon (Fresnel)
-  // instead of the whole surface mirroring the pale sky.
-  const m = new T.MeshPhysicalNodeMaterial({ roughness: 0.08, metalness: 0, ior: 1.33, clearcoat: 0.25, clearcoatRoughness: 0.2, envMapIntensity: 0.3 })
-  const ripple = mx_noise_float(positionWorld.xz.mul(0.18).add(time.mul(0.12))).mul(0.5).add(mx_noise_float(positionWorld.xz.mul(0.7).sub(time.mul(0.3))).mul(0.15))
-  m.normalNode = bumpMap(ripple, 0.25)
-  m.colorNode = mix(vec3(0.02, 0.07, 0.07), vec3(0.05, 0.12, 0.11), mx_noise_float(positionWorld.xz.mul(0.004)).mul(0.5).add(0.5))
+// Phewa Lake: a planar reflection of the hills and sky, rippled by moving noise, blended over
+// deep green-blue water with Schlick Fresnel: dark looking down, mirror-like toward the far
+// shore (reference photos). The rendered reflection already carries the scene's lighting.
+function lakeMaterial(level) {
+  const reflection = reflector({ resolutionScale: 0.35, bounces: false })
+  reflection.target.rotateX(-Math.PI / 2)
+  reflection.target.position.y = level
+  const t = time.mul(0.25)
+  const nx = mx_noise_float(positionWorld.xz.mul(0.21).add(vec2u(t, t.mul(0.6)))).add(mx_noise_float(positionWorld.xz.mul(0.9).sub(vec2u(t.mul(1.7), 0))).mul(0.35))
+  const nz = mx_noise_float(positionWorld.xz.mul(0.19).add(vec2u(t.mul(0.4), t)).add(13.1)).add(mx_noise_float(positionWorld.xz.mul(0.8).add(vec2u(0, t.mul(1.5))).add(7.3)).mul(0.35))
+  reflection.uvNode = reflection.uvNode.add(vec2u(nx, nz).mul(0.012)).clamp(0.002, 0.998)
+  const toCam = cameraPosition.sub(positionWorld)
+  const ndotv = toCam.y.abs().div(toCam.length().max(0.001)).clamp(0, 1)
+  const schlick = pow(float(1).sub(ndotv), 5)
+  const fresnel = float(0.03).add(float(0.66).mul(schlick))
+  const m = new T.MeshStandardNodeMaterial({ roughness: 0.14, metalness: 0 })
+  m.envMapIntensity = 0
+  m.colorNode = mix(vec3(0.025, 0.085, 0.075), vec3(0.048, 0.125, 0.105), mx_noise_float(positionWorld.xz.mul(0.004)).mul(0.5).add(0.5)).mul(float(1).sub(fresnel))
+  m.emissiveNode = reflection.rgb.mul(fresnel.mul(0.86).add(0.05))
+  m.normalNode = bumpMap(nx.mul(0.5).add(nz.mul(0.5)), 0.18)
+  return { material: m, reflection }
+}
+
+// Water without a planar mirror (Low/Medium, small lakes): the same deep colour and Fresnel
+// as the mirror, with the sky colour standing in for the reflection. It does not use the
+// sky's prefiltered image-based light, so it looks the same on every GPU.
+function waterMaterial(skyTint) {
+  const m = new T.MeshStandardNodeMaterial({ roughness: 0.12, metalness: 0 })
+  m.envMapIntensity = 0
+  const t = time.mul(0.25)
+  const ripple = mx_noise_float(positionWorld.xz.mul(0.21).add(vec2u(t, t.mul(0.6)))).add(mx_noise_float(positionWorld.xz.mul(0.9).sub(vec2u(t.mul(1.7), 0))).mul(0.35))
+  m.normalNode = bumpMap(ripple, 0.18)
+  const toCam = cameraPosition.sub(positionWorld)
+  const ndotv = toCam.y.abs().div(toCam.length().max(0.001)).clamp(0, 1)
+  const fresnel = float(0.04).add(float(0.62).mul(pow(float(1).sub(ndotv), 5)))
+  const base = mix(vec3(0.028, 0.09, 0.08), vec3(0.052, 0.13, 0.11), mx_noise_float(positionWorld.xz.mul(0.004)).mul(0.5).add(0.5))
+  m.colorNode = base.mul(float(1).sub(fresnel))
+  m.emissiveNode = mix(base.mul(0.35), vec3(skyTint).mul(0.74), fresnel).mul(ripple.mul(0.1).add(0.94))
   return m
 }
 
@@ -103,10 +137,11 @@ export async function makeGeoWorld(scene, physics, region) {
     t.anisotropy = 8; textures.push(t); return t
   }
   const grass = texture('textures/grass.jpg', true), rock = texture('textures/rock.jpg', true)
+  const waterSky = uniform(new T.Color(0xb7c6d0))
   const materials = {
-    terrain: terrainMaterial(grass, rock, false, { lush: [0.38, 0.55, 0.24], dry: [0.62, 0.6, 0.38] }),
+    terrain: terrainMaterial(grass, rock, false, { lush: [0.3, 0.46, 0.2], dry: [0.46, 0.5, 0.3], shore: manifest.lakes.find(l => /phewa|फेवा/i.test(l.name))?.level }),
     distant: terrainMaterial(grass, rock, true, { snow: [4300, 5300], bumpScale: 0.004, bump: 18, lush: [0.32, 0.45, 0.22], dry: [0.5, 0.5, 0.36] }),
-    asphalt: new T.MeshStandardNodeMaterial({ map: texture('textures/asphalt-diffuse.jpg', true), normalMap: texture('textures/asphalt-nor_gl.jpg'), roughnessMap: texture('textures/asphalt-rough.jpg'), normalScale: new T.Vector2(0.35, 0.35), color: 0xa9a9a6 }),
+    asphalt: new T.MeshStandardNodeMaterial({ map: texture('textures/asphalt-diffuse.jpg', true), normalMap: texture('textures/asphalt-nor_gl.jpg'), roughnessMap: texture('textures/asphalt-rough.jpg'), normalScale: new T.Vector2(0.35, 0.35), color: 0xc4c4c0 }),
     concrete: new T.MeshStandardNodeMaterial({ map: rock, color: 0xc9c6bd, roughness: 0.85 }),
     gravel: new T.MeshStandardNodeMaterial({ map: rock, color: 0x9c8a6e, roughness: 1 }),
     paint: new T.MeshStandardNodeMaterial({ color: 0xe9e4d2, roughness: 0.8 }),
@@ -118,8 +153,8 @@ export async function makeGeoWorld(scene, physics, region) {
     fence: fenceMaterial(),
     pole: new T.MeshStandardNodeMaterial({ color: 0xb4b0a6, roughness: 0.9, map: rock }),
     wire: new T.LineBasicMaterial({ color: 0x1b1c1d }),
-    water: waterMaterial(),
-    bark: new T.MeshStandardMaterial({ color: 0x3f342b, roughness: 0.95 }),
+    water: waterMaterial(waterSky),
+    bark: barkMaterial(),
     rail: new T.MeshStandardMaterial({ color: 0xa3a8a3, metalness: 0.6, roughness: 0.45 })
   }
   for (const m of [materials.asphalt, materials.concrete, materials.gravel, materials.paint, materials.yellow]) {
@@ -131,10 +166,12 @@ export async function makeGeoWorld(scene, physics, region) {
   for (const t of [rock]) t.repeat.set(1, 1)
   const needles = needleMaterial(texture('vegetation/twig.jpg', true), texture('vegetation/twig-alpha.png'), 0xffffff, 0)
   const seeded = () => { let s = 99; return () => ((s = Math.imul(1664525, s) + 1013904223 >>> 0) / 4294967296) }
-  // Two tree levels of detail: full crowns near the player, 6-whorl crowns beyond TREE_LOD.
+  // Two tree levels of detail: full crowns near the player, coarser crowns beyond TREE_LOD.
   const foliage = pineGeometry(seeded()), foliageFar = pineGeometry(seeded(), 6)
+  const broadNear = broadleafGeometry(seeded(), 11, 6), broadFar = broadleafGeometry(seeded(), 5, 4)
+  const leaves = new T.MeshStandardNodeMaterial({ map: leafTexture(), alphaTest: 0.36, side: T.DoubleSide, vertexColors: true, roughness: 0.88 })
   const TREE_LOD = 420
-  const trunk = new T.CylinderGeometry(0.5, 1, 1, 7)
+  const trunk = new T.CylinderGeometry(0.45, 1, 1, 6), broadTrunk = broadTrunkGeometry()
   // Tapered concrete distribution pole (base at y = 0, unit height) and a steel crossarm.
   const poleShaft = new T.CylinderGeometry(0.1, 0.15, 1, 6).translate(0, 0.5, 0)
   const poleArm = new T.BoxGeometry(1.5, 0.08, 0.08)
@@ -143,6 +180,13 @@ export async function makeGeoWorld(scene, physics, region) {
   // Thin haze: the Himalaya is 30–45 km away and must stay visible.
   scene.fog = new T.FogExp2(0xa3b4c4, 0.00004)
   scene.userData.fogScale = 0.05
+  // Valley haze: thickens with distance but thins with altitude above the valley floor, so the
+  // hills around Phewa turn blue-grey while the Annapurna peaks stay clear above it (reference
+  // photos). Colour and strength follow the weather/time-of-day system through scene.fog.
+  const hazeColor = uniform(new T.Color(0xa3b4c4)), hazeDensity = uniform(0.00012)
+  const hazeFloor = manifest.elevation.min + 50
+  const altitude = positionWorld.y.sub(hazeFloor).max(0)
+  scene.fogNode = fog(hazeColor, float(1).sub(exp(positionView.length().mul(hazeDensity).negate())).mul(exp(altitude.div(1400).negate())).min(0.92))
 
   // --- distant terrain: the whole DEM tile at ~330 m, curving with the Earth -----------
   const distantInfo = manifest.distant
@@ -165,7 +209,7 @@ export async function makeGeoWorld(scene, physics, region) {
     for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) { const a = j * cols + i; index.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1) }
     const g = new T.BufferGeometry()
     g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setIndex(index); g.computeVertexNormals()
-    const mesh = new T.Mesh(g, materials.distant); mesh.receiveShadow = true; group.add(mesh)
+    const mesh = new T.Mesh(g, materials.distant); mesh.receiveShadow = true; mesh.layers.enable(REFLECT); group.add(mesh)
   }
   function distantHeight(x, z) {
     const { cols, rows, west, north, dLon, dLat } = distantInfo, g = proj.toGeo(x, z)
@@ -176,13 +220,21 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   // --- lakes and streams ------------------------------------------------------------------
+  let mirror = null
   for (const lake of manifest.lakes) {
     const contour = r => { const pts = []; for (let i = 0; i < r.length; i += 2) pts.push(new T.Vector2(r[i], -r[i + 1])); return pts }
     const shape = new T.Shape(contour(lake.rings[0]))
     for (const hole of lake.rings.slice(1)) shape.holes.push(new T.Path(contour(hole)))
     const g = new T.ShapeGeometry(shape, 1).rotateX(-Math.PI / 2)
-    g.translate(0, lake.level + 0.25, 0)
-    const mesh = new T.Mesh(g, materials.water); mesh.receiveShadow = true; group.add(mesh)
+    g.translate(0, lake.level, 0)
+    let material = materials.water
+    if (/phewa|फेवा/i.test(lake.name) && !mirror) {
+      mirror = lakeMaterial(lake.level)
+      group.add(mirror.reflection.target)
+      material = mirror.material
+    }
+    const mesh = new T.Mesh(g, material); mesh.receiveShadow = true; group.add(mesh)
+    if (material !== materials.water) mirror.mesh = mesh
   }
 
   // --- chunks -----------------------------------------------------------------------------
@@ -375,37 +427,54 @@ export async function makeGeoWorld(scene, physics, region) {
     return out
   }
 
+  // Species by altitude: the valley and lake hills are mostly subtropical broadleaf forest,
+  // with chir pine increasing higher up (an approximation; OSM does not map species here).
+  const broadleafShare = y => Math.max(0.15, Math.min(0.85, (1350 - y) / 400))
   function treeMeshes(c) {
     const t = c.trees, n = t.length / 4
     if (!n) return []
+    const species = { pine: [], broad: [] }
+    for (let i = 0; i < n; i++) {
+      const x = t[i * 4], z = t[i * 4 + 2], h = Math.abs(Math.sin(x * 7.13 + z * 3.71) * 9187.3) % 1
+      species[h < broadleafShare(t[i * 4 + 1]) ? 'broad' : 'pine'].push(i)
+    }
     // Near and far crowns are separate meshes switched by visibility: swapping geometry on a
     // live InstancedMesh corrupted its buffers under WebGPU (crowns exploded into the sky).
-    const crowns = new T.InstancedMesh(foliage, needles, n), trunks = new T.InstancedMesh(trunk, materials.bark, n)
-    const crownsFar = new T.InstancedMesh(foliageFar, needles, n)
-    crowns.userData.lod = 'near'; crownsFar.userData.lod = 'far'
+    const out = []
     const d = new T.Object3D(), tint = new T.Color()
-    for (let i = 0; i < n; i++) {
-      const [x, y, z, s] = t.slice(i * 4, i * 4 + 4), r = (Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1
-      d.position.set(x, y, z); d.rotation.set(0, r * 6.28, 0); d.scale.set(s * (0.8 + Math.abs(r) * 0.3), s, s * (0.8 + Math.abs(r) * 0.3)); d.updateMatrix()
-      crowns.setMatrixAt(i, d.matrix)
-      const v = 0.5 + Math.abs(r) * 0.3
-      crowns.setColorAt(i, tint.setRGB(v * 0.85, v * 1.02, v * 0.68))
-      d.position.set(x, y + s * 0.27, z); d.scale.set(s * 0.026, s * 0.56, s * 0.026); d.updateMatrix()
-      trunks.setMatrixAt(i, d.matrix)
-    }
-    crowns.instanceColor.needsUpdate = true
-    crownsFar.instanceMatrix.array.set(crowns.instanceMatrix.array)
-    for (let i = 0; i < n; i++) crownsFar.setColorAt(i, crowns.getColorAt(i, tint))
-    crownsFar.instanceColor.needsUpdate = true
-    // Culling sphere from the chunk bounds. The computed sphere was wrong and culled every
-    // crown; this one also stays valid when the crown LOD geometry is swapped.
     let lo = Infinity, hi = -Infinity
-    for (let i = 1; i < t.length; i += 4) { lo = Math.min(lo, t[i]); hi = Math.max(hi, t[i] + t[i + 2]) } // y and tree height
+    for (let i = 1; i < t.length; i += 4) { lo = Math.min(lo, t[i]); hi = Math.max(hi, t[i] + t[i + 2]) }
     const sphere = new T.Sphere(new T.Vector3(c.x0 + size / 2, (lo + hi) / 2, c.z0 + size / 2), Math.hypot(size / 2, size / 2, (hi - lo) / 2) + 15)
-    crowns.boundingSphere = sphere; trunks.boundingSphere = sphere.clone(); crownsFar.boundingSphere = sphere.clone()
-    // The renderer culled these instanced meshes against the unit tree's own bounds, hiding
-    // every crown away from the origin. Draw them unculled; distance LOD bounds the cost.
-    return [crowns, crownsFar, trunks]
+    for (const [name, list] of Object.entries(species)) {
+      if (!list.length) continue
+      const near = name === 'pine' ? [foliage, needles] : [broadNear, leaves], far = name === 'pine' ? [foliageFar, needles] : [broadFar, leaves]
+      const crowns = new T.InstancedMesh(near[0], near[1], list.length), crownsFar = new T.InstancedMesh(far[0], far[1], list.length)
+      const trunks = new T.InstancedMesh(name === 'pine' ? trunk : broadTrunk, materials.bark, list.length)
+      const trunksFar = name === 'broad' ? new T.InstancedMesh(trunk, materials.bark, list.length) : null
+      crowns.userData.lod = 'near'; crownsFar.userData.lod = 'far'
+      if (trunksFar) { trunks.userData.lod = 'near'; trunksFar.userData.lod = 'far' }
+      list.forEach((i, k) => {
+        const [x, y, z, s] = t.slice(i * 4, i * 4 + 4), r = Math.abs((Math.sin(x * 12.9898 + z * 78.233) * 43758.5453) % 1)
+        const wide = name === 'pine' ? 0.8 + r * 0.3 : 0.95 + r * 0.35, tall = name === 'pine' ? s : s * 0.85
+        d.position.set(x, y, z); d.rotation.set(0, r * 6.28, 0); d.scale.set(tall * wide, tall, tall * wide); d.updateMatrix()
+        crowns.setMatrixAt(k, d.matrix); crownsFar.setMatrixAt(k, d.matrix)
+        if (name === 'broad') {
+          trunks.setMatrixAt(k, d.matrix)
+          d.position.set(x, y + tall * 0.28, z); d.scale.set(tall * 0.036, tall * 0.56, tall * 0.036); d.updateMatrix()
+          trunksFar.setMatrixAt(k, d.matrix)
+        } else {
+          d.position.set(x, y + tall * 0.32, z); d.scale.set(tall * 0.026, tall * 0.66, tall * 0.026); d.updateMatrix()
+          trunks.setMatrixAt(k, d.matrix)
+        }
+        const v = 0.48 + r * 0.28
+        tint.setRGB(v * (name === 'pine' ? 0.8 : 0.76), v * (name === 'pine' ? 0.96 : 0.9), v * (name === 'pine' ? 0.64 : 0.5))
+        crowns.setColorAt(k, tint); crownsFar.setColorAt(k, tint)
+      })
+      trunks.boundingSphere = sphere.clone(); out.push(trunks)
+      if (trunksFar) { trunksFar.boundingSphere = sphere.clone(); out.push(trunksFar) }
+      for (const m of [crowns, crownsFar]) { m.instanceColor.needsUpdate = true; m.boundingSphere = sphere.clone(); out.push(m) }
+    }
+    return out
   }
 
   function addColliders(c) {
@@ -433,7 +502,8 @@ export async function makeGeoWorld(scene, physics, region) {
       add(RAPIER.ColliderDesc.trimesh(g.attributes.position.array, Uint32Array.from(g.index.array),
         drivable ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined).setFriction(0.7), surface)
     }
-    for (const desc of kit.boatColliders(c, RAPIER)) add(desc.setFriction(0.6), 'wood')
+    addBoats(c)
+    for (const desc of kit.willowColliders(c, RAPIER)) add(desc.setFriction(0.6), 'wood')
     for (let i = 0; i < (c.poles || []).length; i += 5) {
       const [x, y, z, h] = c.poles.slice(i, i + 4)
       add(RAPIER.ColliderDesc.cylinder((h + 0.3) / 2, 0.15).setTranslation(x, y - 0.3 + (h + 0.3) / 2, z).setFriction(0.6), 'pole')
@@ -444,7 +514,75 @@ export async function makeGeoWorld(scene, physics, region) {
     }
     c.colliders = list
   }
+  // --- boats: light dynamic bodies that float, bob on small waves and are pushed by the car --
+  // A Phewa rowing boat weighs ~150 kg against the car's 1480 kg. Afloat boats are moored:
+  // a soft line pulls them back toward where they were tied up.
+  const BOAT_MASS = 150, KEEL = 0.3, boatPoints = [[-0.45, -2], [0.45, -2], [-0.45, 2], [0.45, 2], [0, 0]]
+  const phewa = manifest.lakes.find(l => /phewa|फेवा/i.test(l.name)) || manifest.lakes[0]
+  const waterY = phewa ? phewa.level : -Infinity
+  let waveTime = 0
+  const wave = (x, z) => 0.05 * Math.sin(waveTime * 1.1 + x * 0.35 + z * 0.12) + 0.035 * Math.sin(waveTime * 1.7 - z * 0.4 + x * 0.1)
+  const boatQ = new T.Quaternion(), boatV = new T.Vector3(), boatM = new T.Matrix4(), boatS = new T.Vector3(1, 1, 1), boatP = new T.Vector3()
+  function addBoats(c) {
+    const mesh = c.meshes.find(m => m.userData.boats)
+    if (!mesh || c.boatBodies) return
+    c.boatBodies = c.boats.map((b, i) => {
+      const keel = b.afloat ? waterY - 0.18 : b.y
+      const q = boatQ.setFromAxisAngle(boatV.set(0, 1, 0), b.yaw)
+      const body = physics.world.createRigidBody(RAPIER.RigidBodyDesc.dynamic()
+        .setTranslation(b.x, keel + KEEL + 0.02, b.z).setRotation({ x: q.x, y: q.y, z: q.z, w: q.w })
+        .setLinearDamping(0.35).setAngularDamping(0.85))
+      const collider = physics.world.createCollider(RAPIER.ColliderDesc.cuboid(0.6, KEEL, 2.7)
+        .setMass(BOAT_MASS).setFriction(0.5).setActiveEvents(RAPIER.ActiveEvents.CONTACT_FORCE_EVENTS), body)
+      collider.surface = 'wood'
+      return { body, mesh, index: i, anchor: b.afloat ? { x: b.x, z: b.z } : null }
+    })
+  }
+  function removeBoats(c) {
+    for (const b of c.boatBodies || []) physics.world.removeRigidBody(b.body)
+    c.boatBodies = null
+  }
+  const boatForces = dt => {
+    waveTime += dt
+    const k = BOAT_MASS * 9.81 / (boatPoints.length * 0.16), drag = BOAT_MASS * 1.6 / boatPoints.length
+    for (const c of chunks.values()) for (const b of c.boatBodies || []) {
+      const body = b.body
+      body.resetForces(false); body.resetTorques(false)
+      const t = body.translation(), r = body.rotation(), v = body.linvel(), w = body.angvel()
+      if (!inLake(t.x, t.z) || t.y > waterY + 1.5) { if (!body.isSleeping() && t.y < waterY - 3) body.setTranslation({ x: t.x, y: waterY, z: t.z }, true); continue }
+      boatQ.set(r.x, r.y, r.z, r.w)
+      for (const [px, pz] of boatPoints) {
+        boatP.set(px, -KEEL, pz).applyQuaternion(boatQ)
+        const x = t.x + boatP.x, y = t.y + boatP.y, z = t.z + boatP.z
+        const depth = Math.min(0.55, waterY + wave(x, z) - y)
+        if (depth <= 0) continue
+        // velocity of this point = v + w × r
+        const vx = v.x + w.y * boatP.z - w.z * boatP.y, vy = v.y + w.z * boatP.x - w.x * boatP.z, vz = v.z + w.x * boatP.y - w.y * boatP.x
+        body.addForceAtPoint({ x: -vx * drag, y: k * depth - vy * drag * 1.5, z: -vz * drag }, { x, y, z }, true)
+      }
+      // Gentle metacentric righting torque keeps pushed boats upright over waves.
+      boatV.set(0, 1, 0).applyQuaternion(boatQ)
+      body.addTorque({ x: boatV.z * BOAT_MASS * 14, y: 0, z: -boatV.x * BOAT_MASS * 14 }, true)
+      if (b.anchor) body.addForce({ x: (b.anchor.x - t.x) * BOAT_MASS * 0.08, y: 0, z: (b.anchor.z - t.z) * BOAT_MASS * 0.08 }, true)
+    }
+  }
+  const stopBoatForces = physics.onStep?.(boatForces)
+  function syncBoats() {
+    for (const c of chunks.values()) {
+      if (!c.boatBodies) continue
+      let mesh = null
+      for (const b of c.boatBodies) {
+        const t = b.body.translation(), r = b.body.rotation()
+        boatQ.set(r.x, r.y, r.z, r.w)
+        boatP.set(0, -KEEL, 0).applyQuaternion(boatQ).add(boatV.set(t.x, t.y, t.z))
+        boatM.compose(boatP, boatQ, boatS); b.mesh.setMatrixAt(b.index, boatM); mesh = b.mesh
+      }
+      if (mesh) mesh.instanceMatrix.needsUpdate = true
+    }
+  }
+
   function removeColliders(c) {
+    removeBoats(c)
     if (!c.colliders) return
     for (const col of c.colliders) physics.world.removeCollider(col, false)
     c.colliders = null
@@ -459,10 +597,11 @@ export async function makeGeoWorld(scene, physics, region) {
     try {
       const data = await (await fetch(root + c.file)).json()
       if (c.state !== 'loading') return
-      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [], sidewalks: data.sidewalks || [], boats: data.boats || [] })
+      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [], sidewalks: data.sidewalks || [], boats: data.boats || [], promenade: data.promenade || [], willows: data.willows || [], ghat: data.ghat || null })
       const roads = roadMeshes(c)
       c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c), ...treeMeshes(c), ...kit.buildChunk(c, heightAt)]
-      for (const m of c.meshes) group.add(m)
+      const reflected = new Set([materials.terrain, materials.facade, materials.roof, needles, leaves, materials.bark])
+      for (const m of c.meshes) { if (reflected.has(m.material) || m.userData.reflect) m.layers.enable(REFLECT); group.add(m) }
       c.state = 'ready'
     } catch (error) {
       console.warn('Chunk failed to load', c.file, error.message)
@@ -536,12 +675,33 @@ export async function makeGeoWorld(scene, physics, region) {
     nearestRoad,
     /** True when the point is below the surface of a lake. */
     underwater(p) { return maskAt(p.x, p.z) === MASK.water && manifest.lakes.some(l => p.y < l.level - 0.4) },
-    grassAllowed(x, z) { const m = maskAt(x, z); return (m === 0 || m === MASK.field || m === MASK.scrub || m === MASK.forest) && !chunkAt(x,z)?.surfaceAt?.(x,z) },
+    grassAllowed(x, z) {
+      const m = maskAt(x, z)
+      if (m === MASK.building || m === MASK.pavement) return false
+      if (inLake(x, z) || heightAt(x, z) <= waterY + 0.28) return false
+      return !chunkAt(x, z)?.surfaceAt?.(x, z)
+    },
     gripAt(x, z) { const s = surfaceAt(x,z); return s === 'asphalt' || s === 'concrete' ? 1 : s === 'mud' ? 0.5 : s === 'gravel' ? 0.82 : 0.75 },
     get activeChunks() { return activeChunks },
     setShadowRange(r) { shadowRange = r },
+    /** Reflection resolution follows the graphics preset. */
+    // The planar reflection re-renders the scene (it doubled draw calls: 56.6 → 45.3 FPS on
+    // Medium), so Low/Medium use the cheaper environment-lit water and High/Ultra reflect.
+    /** Point the lake mirror's camera at the reflected layer only. */
+    setReflectionCamera(camera) {
+      if (!mirror) return
+      mirror.reflection.reflector.getVirtualCamera(camera).layers.set(REFLECT)
+    },
+    setQuality(preset) {
+      if (!mirror?.mesh) return
+      const scale = { High: 0.35, Ultra: 0.5 }[preset]
+      mirror.mesh.material = scale ? mirror.material : materials.water
+      if (scale) mirror.reflection.reflector.resolutionScale = scale
+    },
     breakMarker() { return null },
     update(pos) {
+      syncBoats()
+      if (scene.fog) { hazeColor.value.copy(scene.fog.color); hazeDensity.value = scene.fog.density * 3.5; waterSky.value.copy(scene.fog.color).multiplyScalar(scene.backgroundIntensity ?? 1) }
       activeChunks = 0
       for (const c of chunks.values()) {
         const d = Math.hypot(c.x0 + size / 2 - pos.x, c.z0 + size / 2 - pos.z)
@@ -554,19 +714,22 @@ export async function makeGeoWorld(scene, physics, region) {
         const shadows = d < shadowRange + size * 0.7
         const near = d < TREE_LOD
         for (const m of c.meshes) if (m.userData.lod) m.visible = (m.userData.lod === 'near') === near
-        for (const m of c.meshes) if (m.material === needles || m.material === materials.bark || m.material === materials.facade || m.material === materials.roof) m.castShadow = shadows
+        for (const m of c.meshes) if (m.material === needles || m.material === leaves || m.material === materials.bark || m.material === materials.facade || m.material === materials.roof) m.castShadow = shadows
       }
     },
     dispose() {
-      for (const c of chunks.values()) unload(c)
+      stopBoatForces?.()
+      for (const c of chunks.values()) { removeBoats(c); unload(c) }
       group.traverse(o => o.geometry?.dispose())
       scene.remove(group)
       for (const m of Object.values(materials)) m.dispose()
-      needles.dispose(); foliage.dispose(); foliageFar.dispose(); trunk.dispose(); poleShaft.dispose(); poleArm.dispose(); kit.dispose()
+      mirror?.material.dispose(); mirror?.reflection.dispose?.()
+      needles.dispose(); foliage.dispose(); foliageFar.dispose(); broadNear.dispose(); broadFar.dispose(); leaves.map.dispose(); leaves.dispose(); trunk.dispose(); broadTrunk.dispose(); poleShaft.dispose(); poleArm.dispose(); kit.dispose()
       for (const t of textures) t.dispose()
       sky?.dispose()
       scene.environment = null; scene.background = null; scene.fog = null
       delete scene.userData.fogScale
+      scene.fogNode = null
     }
   }
 }

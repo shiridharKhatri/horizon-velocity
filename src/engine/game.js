@@ -27,7 +27,8 @@ export async function createGame(host, settings, emit) {
     // sampling (roads rendered black), so use a 0.5 m near plane instead: still sub-cm
     // depth precision within 300 m of the camera.
     camera = new T.PerspectiveCamera(56, 1, geo ? 0.5 : 0.12, geo ? 90000 : 4800);
-  const renderer = new T.WebGPURenderer({ antialias: true, alpha: false });
+  // ?webgl forces the WebGL 2 fallback (browsers without WebGPU use it automatically).
+  const renderer = new T.WebGPURenderer({ antialias: true, alpha: false, forceWebGL: new URLSearchParams(location.search).has("webgl") });
   let climate,
     grip = 1,
     adaptiveScale = 1,
@@ -173,6 +174,8 @@ export async function createGame(host, settings, emit) {
       frame_.configure(s.preset);
       grass.setDensity(s.preset);
       world.setShadowRange?.(frame_.shadowRange);
+      world.setQuality?.(s.preset);
+      world.setReflectionCamera?.(camera);
       car.paint(s.paint, s.finish);
     }
     observer = new ResizeObserver(resize);

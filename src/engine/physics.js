@@ -176,6 +176,8 @@ export async function createPhysics(options = {}) {
     return true
   }
 
+  // Called before every fixed physics step (buoyancy and other per-step forces).
+  const stepHooks = new Set()
   function step(dt, input = {}, grip = 1) {
     previous.copy(current); oldQ.copy(currentQ)
     const q = body.rotation()
@@ -383,6 +385,7 @@ export async function createPhysics(options = {}) {
       body.setLinvel(impulse, true)
     }
     world.timestep = dt
+    for (const hook of stepHooks) hook(dt)
     before.copy(body.linvel())
     world.step(events)
     after.copy(body.linvel())
@@ -474,6 +477,7 @@ export async function createPhysics(options = {}) {
     return result
   }
   return { world, body, step, reset, pose, canRecoverAt, shiftGear,
+    onStep(fn) { stepHooks.add(fn); return () => stepHooks.delete(fn) },
     setAssistance(value) { assistance = Boolean(value) },
     setDrivingMode(name) { mode = drivingModes[name] || drivingModes.Casual },
     setAutomatic(value) { automatic = Boolean(value) },

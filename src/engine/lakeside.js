@@ -1,4 +1,5 @@
 import * as T from 'three/webgpu'
+import { barkMaterial } from './nature.js'
 import { uv, step, fract, max, mix, float, vec3, attribute, texture as sample, positionWorld } from 'three/tsl'
 
 // Detailed street kit for the Lakeside section (see docs/GEODATA.md). Built per chunk from
@@ -100,9 +101,123 @@ function boatGeometry() {
     const a = i * around + k, b = a + around
     index.push(a, b, a + 1, a + 1, b, b + 1)
   }
+  // Three bench thwarts across the hull, and a pair of oars laid along the bottom.
+  const box = (x, y, z, hx, hy, hz, c) => {
+    const base = pos.length / 3
+    for (let v = 0; v < 8; v++) { pos.push(x + (v & 1 ? hx : -hx), y + (v & 2 ? hy : -hy), z + (v & 4 ? hz : -hz)); col.push(...c) }
+    for (const [a, b, c2, d] of [[0, 1, 3, 2], [4, 6, 7, 5], [0, 4, 5, 1], [2, 3, 7, 6], [0, 2, 6, 4], [1, 5, 7, 3]]) index.push(base + a, base + b, base + c2, base + a, base + c2, base + d)
+  }
+  for (const z of [-1.5, 0.1, 1.5]) {
+    const t = z / L + 0.5, w = B / 2 * Math.pow(Math.max(0, 1 - Math.pow(Math.abs(t - 0.5) * 2, 2.6)), 0.55)
+    box(0, D * 0.72, z, w * 0.93, 0.025, 0.13, [0.9, 0.9, 0.9])
+  }
+  for (const x of [-0.18, 0.18]) box(x, 0.12, 0, 0.03, 0.02, 1.6, [0.42, 0.3, 0.2])
   const g = new T.BufferGeometry()
   g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new T.Float32BufferAttribute(col, 3))
   g.setIndex(index); g.computeVertexNormals(); g.computeBoundingSphere()
+  return g
+}
+
+/** Hanging willow strands: slender sage-olive leaves on wispy drooping shoots. */
+function willowTexture() {
+  const c = document.createElement('canvas'); c.width = 256; c.height = 512
+  const g = c.getContext('2d'), R = Math.random
+  for (let s = 0; s < 52; s++) {
+    let x = 8 + R() * 240, y = R() * 48
+    const sway = (R() - 0.5) * 0.28, end = 240 + R() * 265, shade0 = 62 + R() * 52, warm = R()
+    g.strokeStyle = 'rgba(54,44,28,0.72)'; g.lineWidth = 0.85
+    g.beginPath(); g.moveTo(x, y); g.lineTo(x + sway * end * 0.35, end); g.stroke()
+    while (y < end) {
+      const shade = shade0 + R() * 44
+      const r = shade * (0.58 + warm * 0.12) | 0, gr = shade * 0.88 | 0, b = shade * 0.38 | 0
+      g.fillStyle = `rgb(${r},${gr},${b})`
+      for (const side of [-1, 1]) {
+        g.save(); g.translate(x + side * 1.4, y); g.rotate(side * (0.2 + R() * 0.3))
+        g.beginPath(); g.ellipse(0, 4.5, 0.9 + R() * 0.45, 5.2 + R() * 3, 0, 0, Math.PI * 2); g.fill(); g.restore()
+      }
+      y += 4.2 + R() * 3.2; x += sway * 1.4
+    }
+  }
+  const t = new T.CanvasTexture(c); t.colorSpace = T.SRGBColorSpace; t.anisotropy = 8
+  return t
+}
+
+/** Leaning willow trunk splitting into 5 overarching main boughs (unit height). */
+function willowTrunkGeometry() {
+  const pos = [], nor = [], index = []
+  const seg = (ax, ay, az, ra, bx, by, bz, rb, sides = 6) => {
+    const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dy, dz) || 1
+    const tx = dx / len, ty = dy / len, tz = dz / len
+    const rx = Math.abs(tx) < 0.9 ? 1 : 0, rz = Math.abs(tx) < 0.9 ? 0 : 1
+    let ux = ty * rz, uy = tz * rx - tx * rz, uz = -ty * rx
+    const ul = Math.hypot(ux, uy, uz) || 1; ux /= ul; uy /= ul; uz /= ul
+    const vx = ty * uz - tz * uy, vy = tz * ux - tx * uz, vz = tx * uy - ty * ux
+    const base = pos.length / 3
+    for (let ring = 0; ring < 2; ring++) {
+      const cx = ring ? bx : ax, cy = ring ? by : ay, cz = ring ? bz : az, r = ring ? rb : ra
+      for (let i = 0; i <= sides; i++) {
+        const a = i / sides * Math.PI * 2, ca = Math.cos(a), sa = Math.sin(a)
+        const nx = ux * ca + vx * sa, ny = uy * ca + vy * sa, nz = uz * ca + vz * sa
+        pos.push(cx + nx * r, cy + ny * r, cz + nz * r); nor.push(nx, ny, nz)
+      }
+    }
+    const stride = sides + 1
+    for (let i = 0; i < sides; i++) { const a0 = base + i, a1 = a0 + 1, b0 = a0 + stride, b1 = a1 + stride; index.push(a0, a1, b0, a1, b1, b0) }
+  }
+  seg(0, -0.02, 0, 0.058, 0.02, 0.18, 0.01, 0.042, 7)
+  seg(0.02, 0.18, 0.01, 0.042, 0.03, 0.42, -0.01, 0.032, 7)
+  for (let i = 0; i < 5; i++) {
+    const a = i / 5 * Math.PI * 2 + 0.4, reach = 0.24 + (i % 2) * 0.07
+    const mx = 0.03 + Math.cos(a) * reach * 0.55, mz = -0.01 + Math.sin(a) * reach * 0.55
+    seg(0.03, 0.4, -0.01, 0.02, mx, 0.64 + (i % 2) * 0.05, mz, 0.013, 5)
+    seg(mx, 0.64 + (i % 2) * 0.05, mz, 0.013, 0.03 + Math.cos(a) * reach, 0.58 + (i % 3) * 0.05, -0.01 + Math.sin(a) * reach, 0.006, 5)
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3))
+  g.setIndex(index); g.computeBoundingSphere()
+  return g
+}
+
+/** Willow crown: clumped arching boughs of ragged hanging curtains with vertex AO depth (unit height). */
+function willowGeometry() {
+  const pos = [], uvs = [], nor = [], col = [], index = []
+  let s = 37; const R = () => ((s = Math.imul(1664525, s) + 1013904223 >>> 0) / 4294967296)
+  const card = (corners, topShade = 0.85, botShade = 0.55) => {
+    const base = pos.length / 3
+    corners.forEach(([x, y, z], idx) => {
+      pos.push(x, y, z)
+      const len = Math.hypot(x, (y - 0.55) * 0.8 + 0.25, z) || 1
+      nor.push(x / len, ((y - 0.55) * 0.8 + 0.25) / len, z / len)
+      const sh = idx < 2 ? topShade : botShade
+      col.push(sh, sh, sh)
+    })
+    uvs.push(0, 1, 1, 1, 1, 0, 0, 0)
+    index.push(base, base + 1, base + 2, base, base + 2, base + 3)
+  }
+  // Group hanging curtains around 6 irregular bough lobes so gaps reveal branches & water.
+  for (let b = 0; b < 6; b++) {
+    const ba = b / 6 * Math.PI * 2 + R() * 0.45, br = 0.16 + R() * 0.11, by = 0.72 + R() * 0.14
+    const bx = Math.cos(ba) * br, bz = Math.sin(ba) * br
+    for (let k = 0; k < 6; k++) {
+      const a = ba + (R() - 0.5) * 1.4, r0 = 0.05 + R() * 0.12
+      const ox = bx + Math.cos(a) * r0, oz = bz + Math.sin(a) * r0
+      const top = by + (R() - 0.4) * 0.16, bottom = 0.12 + R() * 0.28
+      const sagOut = 1.06 + R() * 0.16, w = 0.11 + R() * 0.06, ang = a + (R() - 0.5) * 1.1
+      const tx = -Math.sin(ang) * w, tz = Math.cos(ang) * w
+      const outer = Math.min(1, Math.hypot(ox, oz) / 0.36)
+      card([[ox - tx, top, oz - tz], [ox + tx, top, oz + tz], [ox * sagOut + tx * 1.05, bottom, oz * sagOut + tz * 1.05], [ox * sagOut - tx * 1.05, bottom, oz * sagOut - tz * 1.05]], 0.5 + 0.48 * outer, 0.32 + 0.42 * outer)
+    }
+  }
+  // Loose upper crown dome tufts.
+  for (let k = 0; k < 10; k++) {
+    const a = k / 10 * Math.PI * 2 + R() * 0.4, r0 = 0.02 + R() * 0.06, r1 = 0.24 + R() * 0.1, w = 0.12 + R() * 0.04
+    const tx = -Math.sin(a) * w, tz = Math.cos(a) * w
+    card([[Math.cos(a) * r0 - tx, 0.94 + R() * 0.06, Math.sin(a) * r0 - tz], [Math.cos(a) * r0 + tx, 0.94 + R() * 0.06, Math.sin(a) * r0 + tz], [Math.cos(a) * r1 + tx, 0.64 + R() * 0.08, Math.sin(a) * r1 + tz], [Math.cos(a) * r1 - tx, 0.64 + R() * 0.08, Math.sin(a) * r1 - tz]], 0.88, 0.6)
+  }
+  const g = new T.BufferGeometry()
+  g.setAttribute('position', new T.Float32BufferAttribute(pos, 3)); g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3))
+  g.setAttribute('uv', new T.Float32BufferAttribute(uvs, 2)); g.setAttribute('color', new T.Float32BufferAttribute(col, 3))
+  g.setIndex(index); g.computeBoundingSphere()
   return g
 }
 
@@ -122,12 +237,15 @@ export function createLakesideKit(load) {
     awning: vertexTinted(iron, 0.6),
     railing,
     tank: new T.MeshStandardNodeMaterial({ color: 0x141414, roughness: 0.55 }),
-    boat: new T.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.65, side: T.DoubleSide })
+    boat: new T.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.65, side: T.DoubleSide }),
+    willow: new T.MeshStandardNodeMaterial({ map: willowTexture(), alphaTest: 0.36, side: T.DoubleSide, vertexColors: true, roughness: 0.9 }),
+    bark: barkMaterial([0.07, 0.055, 0.042])
   }
   materials.awning.metalness = 0.3
   pavers.repeat.set(1, 1)
   const hull = boatGeometry()
   const tankGeometry = new T.CylinderGeometry(0.55, 0.55, 1.25, 14).translate(0, 0.625, 0)
+  const crown = willowGeometry(), stem = willowTrunkGeometry()
 
   function buildChunk(c, groundAt) {
     const out = [], solid = accumulator(), detail = accumulator(), awnings = accumulator(), rails = accumulator()
@@ -211,7 +329,6 @@ export function createLakesideKit(load) {
       return m
     }
     const add = (m, solidSurface) => { if (!m) return; if (solidSurface) m.userData.solidSurface = solidSurface; out.push(m) }
-    add(solid.mesh(materials.concrete), 'concrete')
     add(strip(top, materials.pavers), 'concrete')
     add(strip(face, materials.kerb), 'concrete')
     add(detail.mesh(materials.concrete))
@@ -228,24 +345,58 @@ export function createLakesideKit(load) {
       tanks.forEach(([x, y, z], i) => { d.position.set(x, y, z); d.updateMatrix(); m.setMatrixAt(i, d.matrix) })
       m.castShadow = true; m.computeBoundingSphere(); out.push(m)
     }
+    // Lakeside promenade (pavers following the ground) and the Barahi ghat apron.
+    const walk = { pos: [], uv: [], index: [] }
+    for (const w of c.promenade || []) {
+      const n = w.pts.length / 2
+      let along = 0
+      for (let k = 0; k < n; k++) {
+        const a = Math.max(0, k - 1), d = Math.min(n - 1, k + 1)
+        const dx = w.pts[2 * d] - w.pts[2 * a], dz = w.pts[2 * d + 1] - w.pts[2 * a + 1], l = Math.hypot(dx, dz) || 1
+        const nx = dz / l * w.width / 2, nz = -dx / l * w.width / 2
+        if (k) along += Math.hypot(w.pts[2 * k] - w.pts[2 * k - 2], w.pts[2 * k + 1] - w.pts[2 * k - 1])
+        const base = walk.pos.length / 3
+        for (const s of [-1, 1]) { const x = w.pts[2 * k] + nx * s, z = w.pts[2 * k + 1] + nz * s; walk.pos.push(x, groundAt(x, z) + 0.06, z); walk.uv.push(along / 1.5, (s + 1) * w.width / 3) }
+        if (k) walk.index.push(base - 2, base, base - 1, base - 1, base, base + 1)
+      }
+    }
+    add(strip(walk, materials.pavers), 'concrete')
+    if (c.ghat) {
+      const g = c.ghat, drop = Math.max(0.4, g.top - (g.water - 0.6))
+      solid.box(g.x - Math.sin(g.yaw) * 2, (g.top + g.water - 0.6) / 2, g.z - Math.cos(g.yaw) * 2, g.width, drop, g.length, g.yaw, Math.atan2(drop, g.length) * 0.6, [0.74, 0.73, 0.7])
+    }
+    const willows = c.willows || []
+    if (willows.length) {
+      const n = willows.length / 4, top = new T.InstancedMesh(crown, materials.willow, n), trunks = new T.InstancedMesh(stem, materials.bark, n), d = new T.Object3D()
+      for (let i = 0; i < n; i++) {
+        const [x, y, z, h] = willows.slice(i * 4, i * 4 + 4)
+        d.position.set(x, y, z); d.rotation.set(0.03 * Math.sin(i * 1.7), i * 2.4, 0.03 * Math.cos(i * 1.3)); d.scale.set(h * 0.9, h, h * 0.9); d.updateMatrix()
+        top.setMatrixAt(i, d.matrix); trunks.setMatrixAt(i, d.matrix)
+      }
+      for (const m of [top, trunks]) { m.castShadow = true; m.receiveShadow = true; m.computeBoundingSphere(); m.frustumCulled = false; m.userData.reflect = true; out.push(m) }
+    }
+    add(solid.mesh(materials.concrete), 'concrete')
     const boats = c.boats || []
     if (boats.length) {
       const m = new T.InstancedMesh(hull, materials.boat, boats.length), d = new T.Object3D(), colour = new T.Color()
       boats.forEach((b, i) => {
-        d.position.set(b.x, b.y - (b.afloat ? 0.32 : 0), b.z); d.rotation.set(0, b.yaw, b.afloat ? 0 : 0.04); d.updateMatrix(); m.setMatrixAt(i, d.matrix)
+        d.position.set(b.x, b.afloat ? b.y - 0.43 : b.y, b.z); d.rotation.set(0, b.yaw, 0); d.updateMatrix(); m.setMatrixAt(i, d.matrix)
         m.setColorAt(i, colour.setRGB(...BOAT_PAINT[b.tone % BOAT_PAINT.length]))
       })
-      m.castShadow = m.receiveShadow = true; m.computeBoundingSphere(); out.push(m)
+      // Posed every frame from their physics bodies (geoworld), so they are never culled by
+      // a stale bounding sphere.
+      m.castShadow = m.receiveShadow = true; m.frustumCulled = false; m.userData.reflect = true; m.userData.boats = true; out.push(m)
     }
     return out
   }
   return {
     buildChunk,
     // Colliders for objects a car can reach: boats pulled up on the shore.
-    boatColliders(c, RAPIER) {
-      return (c.boats || []).filter(b => !b.afloat).map(b => RAPIER.ColliderDesc.cuboid(0.62, 0.35, 2.75)
-        .setTranslation(b.x, b.y + 0.35, b.z).setRotation({ x: 0, y: Math.sin(b.yaw / 2), z: 0, w: Math.cos(b.yaw / 2) }))
+    willowColliders(c, RAPIER) {
+      const w = c.willows || [], out = []
+      for (let i = 0; i < w.length; i += 4) out.push(RAPIER.ColliderDesc.cylinder(w[i + 3] * 0.35, 0.3).setTranslation(w[i], w[i + 1] + w[i + 3] * 0.35, w[i + 2]))
+      return out
     },
-    dispose() { for (const m of Object.values(materials)) m.dispose(); hull.dispose(); tankGeometry.dispose() }
+    dispose() { for (const m of Object.values(materials)) m.dispose(); hull.dispose(); tankGeometry.dispose(); crown.dispose(); stem.dispose(); materials.willow.map.dispose() }
   }
 }

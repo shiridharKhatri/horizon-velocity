@@ -58,8 +58,8 @@ log(`DEM window ${dem.width}×${dem.height} at ${(dem.dLat * metresPerDegree(reg
 
 // --- terrain grid --------------------------------------------------------------------
 const height = new Float32Array(N * N), mask = new Uint8Array(N * N)
-// mask: 0 open ground, 1 road, 2 building, 3 water, 4 field, 5 forest, 6 scrub
-const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6 }
+// mask: 0 open ground, 1 road, 2 building, 3 water, 4 field, 5 forest, 6 scrub, 7 pavement
+const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6, pavement: 7 }
 for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
   const g = proj.toGeo(-half + i * res, -half + j * res)
   height[j * N + i] = dem.sample(g.lat, g.lon)
@@ -94,15 +94,15 @@ for (const f of polys('field')) eachCell(f.flat, (k, i, j) => {
   terraced++
 })
 
-// Lakes: water level is the median DEM height inside the outline; the bed is lowered
-// 3 m so the shore shelves into the water and a car that drives in sinks.
-const lakes = []
+// Lakes: water level is the median DEM height inside the outline. The bed and banks are
+// shaped after the roads (shapeShores below) so the water's edge is a clean contour.
+const lakes = [], lakeOf = new Int16Array(N * N).fill(-1)
 for (const f of polys('water')) {
   const samples = []
   eachCell(f.flat, k => samples.push(raw[k]))
   const level = samples.length ? samples.sort((a, b) => a - b)[samples.length >> 1] : null
   if (level === null) continue
-  eachCell(f.flat, k => { height[k] = Math.min(height[k], level - 3); mask[k] = MASK.water })
+  eachCell(f.flat, k => { mask[k] = MASK.water; lakeOf[k] = lakes.length })
   lakes.push({ name: f.tags['name:en'] || f.tags.name || 'lake', level: +level.toFixed(2), rings: f.flat.map(r => r.map(v => +v.toFixed(2))), id: f.id })
 }
 
@@ -218,6 +218,104 @@ for (let k = 0; k < N * N; k++) {
   const capped = Math.min(road + allowed, Math.max(road - allowed, height[k]))
   if (Math.abs(capped - height[k]) > 0.01) { height[k] = capped; banked++ }
 }
+// Shores. The lake polygon is drawn flat at the water level, so the ground must cross that
+// level right at its exact outline: land just outside slopes smoothly up from the waterline,
+// and the bed inside shelves smoothly down to 3 m deep. Using exact distance to the polygon
+// boundary avoids 5 m grid steps, dark ledges, and shore cutouts.
+const SHORE_REACH = 8 // grid steps (40 m at 5 m) over which shore slopes are shaped
+function shapeShores() {
+  const steps = new Uint8Array(N * N), nearLake = new Int16Array(N * N).fill(-1)
+  let frontier = []
+  for (let k = 0; k < N * N; k++) {
+    if (lakeOf[k] < 0) continue
+    const i = k % N, j = (k / N) | 0
+    for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+      const a = i + di, b = j + dj
+      if (a < 0 || b < 0 || a >= N || b >= N) continue
+      const n = b * N + a
+      if (lakeOf[n] >= 0) continue
+      if (!steps[k]) { steps[k] = 1; nearLake[k] = lakeOf[k]; frontier.push(k) }
+      if (!steps[n]) { steps[n] = 1; nearLake[n] = lakeOf[k]; frontier.push(n) }
+    }
+  }
+  for (let d = 2; d <= SHORE_REACH && frontier.length; d++) {
+    const next = []
+    for (const k of frontier) {
+      const i = k % N, j = (k / N) | 0, wet = lakeOf[k] >= 0
+      for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+        const a = i + di, b = j + dj
+        if (a < 0 || b < 0 || a >= N || b >= N) continue
+        const n = b * N + a
+        if (steps[n] || (lakeOf[n] >= 0) !== wet || (wet && d > 4)) continue
+        steps[n] = d; nearLake[n] = nearLake[k]; next.push(n)
+      }
+    }
+    frontier = next
+  }
+  // Spatial hash of lake boundary segments (25 m cells) for fast exact edge distance.
+  const CELL = 25
+  const segGrids = lakes.map(l => {
+    const grid = new Map()
+    for (const r of l.rings) {
+      for (let i = 0; i < r.length - 2; i += 2) {
+        const ax = r[i], az = r[i + 1], bx = r[i + 2], bz = r[i + 3]
+        const x0 = Math.floor((Math.min(ax, bx) - 50) / CELL), x1 = Math.floor((Math.max(ax, bx) + 50) / CELL)
+        const z0 = Math.floor((Math.min(az, bz) - 50) / CELL), z1 = Math.floor((Math.max(az, bz) + 50) / CELL)
+        for (let gz2 = z0; gz2 <= z1; gz2++) for (let gx2 = x0; gx2 <= x1; gx2++) {
+          const key = `${gx2},${gz2}`
+          let arr = grid.get(key)
+          if (!arr) { arr = []; grid.set(key, arr) }
+          arr.push(ax, az, bx, bz)
+        }
+      }
+    }
+    return grid
+  })
+  const distToLake = (li, x, z) => {
+    const arr = segGrids[li].get(`${Math.floor(x / CELL)},${Math.floor(z / CELL)}`)
+    if (!arr) return 45
+    let best2 = Infinity
+    for (let i = 0; i < arr.length; i += 4) {
+      const ax = arr[i], az = arr[i + 1], dx = arr[i + 2] - ax, dz = arr[i + 3] - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+      const d2 = (x - ax - dx * t) ** 2 + (z - az - dz * t) ** 2
+      if (d2 < best2) best2 = d2
+    }
+    return Math.sqrt(best2)
+  }
+  let shaped = 0
+  for (let k = 0; k < N * N; k++) {
+    const wet = lakeOf[k] >= 0, d = steps[k]
+    if (!wet && !d) continue
+    const li = wet ? lakeOf[k] : nearLake[k], lvl = lakes[li].level
+    let h = height[k]
+    if (wet) {
+      if (!d) h = Math.min(h, lvl - 3)
+      else {
+        const dEdge = distToLake(li, -half + (k % N) * res, -half + ((k / N) | 0) * res)
+        h = Math.min(h, lvl - Math.min(3, 0.1 + dEdge * 0.28))
+      }
+    } else if (mask[k] === MASK.road) {
+      h = Math.max(h, lvl + 0.15)
+    } else {
+      const dEdge = distToLake(li, -half + (k % N) * res, -half + ((k / N) | 0) * res)
+      // Gently slope up from the waterline; only cap Copernicus canopy cliffs right beside the shore.
+      h = Math.max(h, lvl + 0.04 + dEdge * 0.06)
+      if (dEdge < 25) h = Math.min(h, lvl + 0.35 + 0.6 * dEdge)
+    }
+    if (Math.abs(h - height[k]) > 0.01) { height[k] = h; shaped++ }
+  }
+  return shaped
+}
+const shoreShaped = shapeShores()
+// Re-apply road bank limits on land cells so a shore cap never steepens a road verge.
+for (let k = 0; k < N * N; k++) {
+  if (lakeOf[k] >= 0 || !Number.isFinite(edgeDist[k])) continue
+  const allowed = BANK_SLOPE * Math.max(0, edgeDist[k] - SHOULDER), road = edgeHeight[k] - 0.06
+  const capped = Math.min(road + allowed, Math.max(road - allowed, height[k]))
+  if (Math.abs(capped - height[k]) > 0.01) height[k] = capped
+}
+log(`shore points shaped: ${shoreShaped}`)
 log(`roads: ${roads.length}, bank cells reshaped: ${banked}, terraced cells: ${terraced}, lakes: ${lakes.map(l => `${l.name} @ ${l.level} m`).join(', ')}`)
 
 // Buildings: extruded footprints standing on the lowest ground under them, walls
@@ -315,7 +413,8 @@ log(`barriers: ${barriers.length} (${barriers.map(b => b.kind).join(', ')}), pol
 // the real name (English + Nepali where tagged) of the shop/hotel/restaurant mapped in or
 // just in front of it. Sidewalks, lamps and boats are added for the same stretch.
 const section = region.section
-const sidewalks = [], boats = []
+const sidewalks = [], boats = [], promenade = [], willows = []
+let ghat = null
 let signed = 0, detailed = 0
 if (section) {
   const sb = section.bounds
@@ -391,11 +490,11 @@ if (section) {
         if (!run) { run = { side, roadWidth: r.width, pts: [], widths: [] }; sidewalks.push(run) }
         run.pts.push(+x.toFixed(2), +z.toFixed(2)); run.widths.push(+width.toFixed(1))
         // Paved: no grass or trees on the sidewalk.
-        for (let o = 0; o <= width; o += 1) { const k2 = Math.round(gz(kz + nz * o)) * N + Math.round(gx(kx + nx * o)); if (mask[k2] !== MASK.building) mask[k2] = MASK.road }
+        for (let o = 0; o <= width; o += 1) { const k2 = Math.round(gz(kz + nz * o)) * N + Math.round(gx(kx + nx * o)); if (mask[k2] !== MASK.building) mask[k2] = MASK.pavement }
       }
     }
   }
-  for (let i = trees.length - 4; i >= 0; i -= 4) if (maskAt(trees[i], trees[i + 2]) === MASK.road) trees.splice(i, 4)
+  for (let i = trees.length - 4; i >= 0; i -= 4) if (maskAt(trees[i], trees[i + 2]) === MASK.pavement) trees.splice(i, 4)
   for (let i = sidewalks.length - 1; i >= 0; i--) if (sidewalks[i].pts.length < 6) sidewalks.splice(i, 1)
   // Street lamps along the section road, alternating sides every 30 m at the kerb.
   for (const r of mainRuns) {
@@ -424,12 +523,48 @@ if (section) {
       // Lake interior is to the left of the ring direction for a counter-clockwise ring; test both.
       let nx = -(bz - az) / len, nz = (bx - ax) / len
       if (!inPolygon(x + nx * 4, z + nz * 4, lake.rings)) { nx = -nx; nz = -nz }
-      const afloat = i % 2 === 0, out = afloat ? 3 + hash(`b${i}`) * 6 : -1.5
+      const afloat = i % 2 === 0, out = afloat ? 5.5 + hash(`b${i}`) * 6 : -1.8
       const px = x + nx * out, pz = z + nz * out
       boats.push({ x: +px.toFixed(2), z: +pz.toFixed(2), y: +(afloat ? lake.level + 0.25 : sampleGrid(height, px, pz)).toFixed(2), yaw: +(Math.atan2(nx, nz) + (hash(`y${i}`) - 0.5) * 0.5).toFixed(2), afloat, tone: [0, 1, 3, 0, 2, 1, 3, 0][i % 8] }) // mostly blue hulls, about one in eight red (reference photos)
     }
   }
-  log(`section "${section.name}": ${detailed} detailed buildings (${signed} with real OSM names), ${sidewalks.length} sidewalk runs, ${poles.filter(p => p.kind === 'lamp').length} lamps, ${boats.length} boats`)
+  // Lakeside promenade: follow the shoreline, offset inland, wherever it is open ground.
+  const pm = section.promenade
+  if (lake && pm) {
+    const ring = lake.rings[0], b = pm.bounds
+    let run = null
+    for (let i = 0; i < ring.length - 2; i += 2) {
+      const x = ring[i], z = ring[i + 1]
+      const dx = ring[i + 2] - x, dz = ring[i + 3] - z, l = Math.hypot(dx, dz) || 1
+      let nx = -dz / l, nz = dx / l
+      if (inPolygon(x + nx * 3, z + nz * 3, lake.rings)) { nx = -nx; nz = -nz } // point inland
+      const px = x + nx * (pm.inland + pm.width / 2), pz = z + nz * (pm.inland + pm.width / 2)
+      const m = inside(px, pz, -3) ? maskAt(px, pz) : -1
+      const ok = px >= b.x0 && px <= b.x1 && pz >= b.z0 && pz <= b.z1 && m !== -1 && m !== MASK.building && !inPolygon(px, pz, lake.rings)
+      if (!ok) { run = null; continue }
+      if (!run) { run = { pts: [], width: pm.width }; promenade.push(run) }
+      if (run.pts.length >= 2 && Math.hypot(px - run.pts.at(-2), pz - run.pts.at(-1)) < 3) continue
+      run.pts.push(+px.toFixed(2), +pz.toFixed(2))
+      for (let o = -pm.width / 2; o <= pm.width / 2; o += 1) { const k2 = Math.round(gz(pz + nz * o)) * N + Math.round(gx(px + nx * o)); if (mask[k2] !== MASK.building && mask[k2] !== MASK.water) mask[k2] = MASK.pavement }
+      // Weeping willows on the inland edge about every 11 m.
+      if (run.pts.length % 4 === 0) {
+        const wx = px + nx * (pm.width / 2 + 1.2), wz = pz + nz * (pm.width / 2 + 1.2)
+        if (maskAt(wx, wz) !== MASK.building) willows.push(+wx.toFixed(2), +sampleGrid(height, wx, wz).toFixed(2), +wz.toFixed(2), +(9 + hash(`w${i}`) * 4).toFixed(1))
+      }
+    }
+    for (let i = promenade.length - 1; i >= 0; i--) if (promenade[i].pts.length < 8) promenade.splice(i, 1)
+    for (let i = trees.length - 4; i >= 0; i -= 4) if (maskAt(trees[i], trees[i + 2]) === MASK.pavement) trees.splice(i, 4)
+    // Barahi ghat: a concrete apron from the walk down into the water at the boats.
+    if (pm.ghat) {
+      let best = null
+      for (let i = 0; i < ring.length - 2; i += 2) { const d = Math.hypot(ring[i] - pm.ghat.x, ring[i + 1] - pm.ghat.z); if (!best || d < best.d) best = { d, x: ring[i], z: ring[i + 1], dx: ring[i + 2] - ring[i], dz: ring[i + 3] - ring[i + 1] } }
+      const l = Math.hypot(best.dx, best.dz)
+      let nx = -best.dz / l, nz = best.dx / l
+      if (inPolygon(best.x + nx * 3, best.z + nz * 3, lake.rings)) { nx = -nx; nz = -nz }
+      ghat = { x: +best.x.toFixed(2), z: +best.z.toFixed(2), yaw: +Math.atan2(-nx, -nz).toFixed(3), top: +sampleGrid(height, best.x + nx * 6, best.z + nz * 6).toFixed(2), water: lake.level, width: 18, length: 14 }
+    }
+  }
+  log(`section "${section.name}": ${detailed} detailed buildings (${signed} with real OSM names), ${sidewalks.length} sidewalk runs, ${poles.filter(p => p.kind === 'lamp').length} lamps, ${boats.length} boats, ${promenade.length} promenade runs, ${willows.length / 4} willows, ghat ${ghat ? 'yes' : 'no'}`)
 }
 // --- chunks --------------------------------------------------------------------------
 rmSync(out, { recursive: true, force: true })
@@ -443,7 +578,7 @@ for (let cz = 0; cz < chunksPerSide; cz++) for (let cx = 0; cx < chunksPerSide; 
     const src = (cz * (per - 1) + j) * N + cx * (per - 1) + i
     h[j * per + i] = height[src]; m[j * per + i] = mask[src]
   }
-  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [], barriers: [], poles: [], wires: [], sidewalks: [], boats: [] })
+  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [], barriers: [], poles: [], wires: [], sidewalks: [], boats: [], promenade: [], willows: [], ghat: null })
 }
 const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * chunksPerSide + cx] }
 // Send each intersected tile its road segments. Tangents continue across tile bounds;
@@ -475,6 +610,9 @@ for (let i = 0; i < trees.length; i += 4) chunkAt(trees[i], trees[i + 2]).trees.
 for (const b of barriers) chunkAt(b.pts[0], b.pts[1]).barriers.push(b)
 for (const w of sidewalks) chunkAt(w.pts[0], w.pts[1]).sidewalks.push(w)
 for (const b of boats) chunkAt(b.x, b.z).boats.push(b)
+for (const w of promenade) chunkAt(w.pts[0], w.pts[1]).promenade.push(w)
+for (let i = 0; i < willows.length; i += 4) chunkAt(willows[i], willows[i + 2]).willows.push(...willows.slice(i, i + 4))
+if (ghat) chunkAt(ghat.x, ghat.z).ghat = ghat
 for (const p of poles) chunkAt(p.x, p.z).poles.push(+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2), p.height, p.kind === 'lamp' ? 1 : 0)
 // Wire spans: top-of-pole to top-of-pole, owned by the chunk at the span's midpoint.
 for (const [a, b] of wires) chunkAt((a.x + b.x) / 2, (a.z + b.z) / 2).wires.push(...[a.x, a.y + a.height - 0.4, a.z, b.x, b.y + b.height - 0.4, b.z].map(v => +v.toFixed(2)))
