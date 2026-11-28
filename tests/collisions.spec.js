@@ -33,7 +33,9 @@ test('poles, trees, buildings and walls in Pokhara stop the car', async ({ page 
       await world.prepare(t.x, t.z)
       const ty = world.heightAt(t.x, t.z)
       for (let a = 0; a < 16; a++) {
-        const ang = a * Math.PI / 8, sx = t.x + Math.sin(ang) * 12, sz = t.z + Math.cos(ang) * 12
+        // Buildings are large: start further out so there is a real run-up to the wall.
+        const reach = t.surface === 'stone' ? 22 : 12
+        const ang = a * Math.PI / 8, sx = t.x + Math.sin(ang) * reach, sz = t.z + Math.cos(ang) * reach
         if (Math.abs(sx) > half - 20 || Math.abs(sz) > half - 20) continue
         const yaw = Math.atan2(t.x - sx, t.z - sz)
         const start = { position: { x: sx, y: world.heightAt(sx, sz) + 0.65, z: sz }, yaw }
@@ -45,9 +47,10 @@ test('poles, trees, buildings and walls in Pokhara stop the car', async ({ page 
         const contact = hit.timeOfImpact // distance from start to the object's surface along the ray
         // The car is 1.9 m wide: its whole corridor must be clear up to the object.
         let blocked = false
-        for (const side of [-0.9, 0.9]) {
+        // Also at sill height: kerbs and shop plinths (0.65 m) stop a car before the wall.
+        for (const side of [-0.9, 0, 0.9]) for (const lift of [0, -0.4]) {
           const ox = sx + Math.cos(yaw) * side, oz = sz - Math.sin(yaw) * side
-          Object.assign(ray.origin, { x: ox, y: oy, z: oz }); Object.assign(ray.dir, { x: Math.sin(yaw), y: 0, z: Math.cos(yaw) })
+          Object.assign(ray.origin, { x: ox, y: oy + lift, z: oz }); Object.assign(ray.dir, { x: Math.sin(yaw), y: 0, z: Math.cos(yaw) })
           const h = physics.world.castRay(ray, contact - 0.5, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, physics.body)
           if (h && h.collider.surface !== 'terrain') blocked = true
         }

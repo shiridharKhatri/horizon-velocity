@@ -21,6 +21,28 @@ Running browser tests needs the cached Chromium build (the pinned 1255 build is 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE="$HOME/Library/Caches/ms-playwright/chromium-1254/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npx playwright test --project=chromium
 ```
 
+## Milestone 3: detailed Lakeside street section — 2026-11-29
+
+Section: Lakeside Road from Hallan Chowk south about 470 m (region `section` config). Details in [docs/GEODATA.md](docs/GEODATA.md#detailed-street-section-lakeside-road-hallan-chowk--470-m-south).
+
+- **References:** Astra's reference photos no longer existed, so five new ones were taken from Wikimedia Commons (licences listed in GEODATA). They showed white centre dashes, striped kerbs, paved sidewalks, shops on raised plinths with full-width signboards, balconies with railings, dense overhead wires, and blue wooden boats.
+- **Data:** OSM named places for the section (884, 298 with Nepali names); real names are matched to the building they're in or in front of. 73 of the 112 section buildings carry a real signboard.
+- **Building kit** (`src/engine/lakeside.js`): plinth and step, signboard atlas (English and Devanagari), awnings, balconies with railings, rooftop water tanks, stair rooms, rebar stubs. The facade shader now puts shopfronts only on the street-facing ground floor; before, every wall of every building had shutters. Real plaster and brick textures and a Lakeside paint palette replace the old flat colours.
+- **Street:** sidewalks from the kerb to the shopfronts (widths measured to building outlines, broken at side streets; paved, so no grass or trees), striped kerbs, white centre dashes, street lamps.
+- **Lake:** 32 rowing boats near Barahi ghat.
+- **Assets:** six Poly Haven CC0 texture sets (ASSET_GUIDE).
+- **Bug fixed (pre-existing):** building and wall colliders used Rapier's `FIX_INTERNAL_EDGES`, which ignores contact from a triangle's back face, so a car could drive straight through a building from one side (found by `tests/collisions.spec.js` with a longer run-up). Walls, fences and buildings are now two-sided; the flag is kept for drivable surfaces only.
+- **Visual check** (screenshots compared with the references): the street now reads as Lakeside (striped kerbs, real signboards such as "ALKA GUEST HOUSE" and "SIMRIK / सिमरिक होटल", colourful 3–4 storey buildings with balconies, wires).
+- **Remaining differences:**
+  - shopfronts show shutters and dim interiors rather than goods on display;
+  - signboards are uniform colour bands, not the real designs;
+  - no pedestrians or street stalls;
+  - the lakeside promenade and ghat are grass rather than paving.
+- **Measured:** `npm test` 35/35; Playwright Chromium 14/14. Pokhara at 56.6 FPS mean (p95 33 ms), 348 draws, 3.0 M triangles. `verify:region` unchanged: roads within 7 mm of OSM, no floating buildings.
+
+### Next milestone
+4. Phewa Lake and overall fidelity: a paved lakeside promenade and ghats with willow trees and stalls, better water (reflections of the hills), lighting and colour balance, and vegetation species.
+
 ## Milestone 2: environmental collisions, damage and collision audio — 2026-11-29
 
 ### Collisions

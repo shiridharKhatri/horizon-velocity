@@ -1,15 +1,19 @@
 import * as T from 'three/webgpu'
 import RAPIER from '@dimforge/rapier3d-compat'
-import { attribute, positionWorld, uv, vec3, float, fract, floor, step, mix, smoothstep, mx_noise_float, time, bumpMap, hash, max } from 'three/tsl'
+import { attribute, positionWorld, uv, vec2 as vec2u, vec3, float, fract, floor, step, mix, smoothstep, mx_noise_float, time, bumpMap, hash, max, texture as sampleTexture } from 'three/tsl'
 import { createProjection, curvatureDrop } from '../geo/projection.js'
 import { terrainHeight, buildRoadSurfaces } from '../geo/road-surface.js'
 import { pineGeometry, needleMaterial, terrainMaterial, loadSky } from './nature.js'
+import { createLakesideKit } from './lakeside.js'
 
 // Streaming radii in metres from the player.
 const LOAD = 950, UNLOAD = 1250, COLLIDE = 620, COLLIDE_DROP = 760
 const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6 }
 // Typical exterior paint colours seen on Pokhara houses and hotels.
-const PLASTER = ['#e8e1d3', '#efe6cf', '#e3d2bd', '#d9c7a8', '#e7c9b5', '#cfd8d6', '#dfe4dc', '#e8d9a8', '#c9a58c', '#f0ece4', '#d6b9a3', '#bfc9c2']
+// Exterior paints seen along Lakeside (reference photos): off-whites and creams, plus the
+// saturated greens, reds, yellows and blues of hotels and shops.
+const PLASTER = ['#e8e1d3', '#efe6cf', '#e3d2bd', '#d9c7a8', '#e7c9b5', '#cfd8d6', '#dfe4dc', '#e8d9a8', '#c9a58c', '#f0ece4',
+  '#8fbf7a', '#c9503f', '#e3b84a', '#6f9fc9', '#d98b52', '#a7c96b', '#e7e0c4', '#b6d3cf']
 
 const decode = (b64, Type) => { const bin = atob(b64), bytes = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i); return new Type(bytes.buffer) }
 
@@ -18,34 +22,45 @@ const decode = (b64, Type) => { const bin = atob(b64), bytes = new Uint8Array(bi
  * frame, framed windows (some bays blank), ribbed steel shop shutters at street level,
  * water staining toward the base. u = metres along the wall, v = metres above the base.
  */
-function facadeMaterial() {
+function facadeMaterial(plasterMap, brickMap, shutterMap) {
   const m = new T.MeshStandardNodeMaterial({ roughness: 0.9, metalness: 0 })
   const u = uv().x, v = uv().y
   const plaster = attribute('color', 'vec3')
+  // front = 1 on the street-facing wall of a detailed Lakeside building; v0 = its shop floor height.
+  const front = attribute('front', 'float'), v0 = attribute('floorBase', 'float')
   const seed = plaster.r.mul(977).add(plaster.g.mul(131))
   const bayW = float(3.3), floorH = float(3.05)
-  const bx = fract(u.div(bayW)), fy = fract(v.sub(0.6).div(floorH))
-  const bay = floor(u.div(bayW)), level = floor(v.sub(0.6).div(floorH))
-  const upper = step(3.65, v)
+  const bx = fract(u.div(bayW)), fy = fract(v.sub(v0).sub(0.6).div(floorH))
+  const bay = floor(u.div(bayW)), level = floor(v.sub(v0).sub(0.6).div(floorH))
+  const upper = step(v0.add(3.65), v)
   const column = max(step(bx, 0.06), step(0.94, bx))
   const slab = step(fy, 0.08).mul(upper)
   const blank = step(0.8, hash(bay.add(level.mul(37)).add(seed)))
   const box = (x0, x1, y0, y1) => step(x0, bx).mul(step(bx, x1)).mul(step(y0, fy)).mul(step(fy, y1))
   const frame = box(0.29, 0.71, 0.26, 0.82).mul(upper).mul(float(1).sub(blank))
   const glass = box(0.32, 0.68, 0.3, 0.78).mul(upper).mul(float(1).sub(blank))
-  const shop = step(0.08, bx).mul(step(bx, 0.92)).mul(step(0.15, v)).mul(step(v, 2.75))
-  const ribs = fract(v.mul(9)).mul(0.25).add(0.75)
+  // Street-level shopfront on the front wall only: bays of roller shutters, some rolled up
+  // showing a lit interior, between the plinth (v0) and the signboard.
+  const shopBand = step(0.08, bx).mul(step(bx, 0.92)).mul(step(v0.add(0.05), v)).mul(step(v, v0.add(2.75))).mul(front)
+  const open = step(0.45, hash(bay.mul(7.1).add(seed)))
+  const shutter = sampleTexture(shutterMap, vec2u(u.div(2.2), v.div(2.2))).rgb.mul(vec3(0.78, 0.8, 0.83))
+  const interior = mix(vec3(0.32, 0.24, 0.16), vec3(0.08, 0.07, 0.06), smoothstep(v0.add(0.2), v0.add(2.6), v))
+  const texture = sampleTexture(plasterMap, vec2u(u.div(2.6), v.div(2.6))).rgb
+  const brickHouse = step(0.8, hash(seed.mul(3.3)))
+  const brick = sampleTexture(brickMap, vec2u(u.div(2.0), v.div(2.0))).rgb
   const grime = smoothstep(0, 1.8, v).mul(0.24).add(0.76)
   const streak = mx_noise_float(positionWorld.xz.mul(0.7).add(v.mul(0.25))).mul(0.07).add(1)
-  let color = plaster.mul(grime).mul(streak)
+  // The plaster scan is high-contrast; keep a third of its variation so paint reads smooth.
+  let color = mix(plaster.mul(mix(vec3(0.8), texture, 0.35)).mul(1.2), mix(plaster, brick, 0.85), brickHouse.mul(upper)).mul(grime).mul(streak)
   color = mix(color, plaster.mul(0.88), column.mul(upper))
   color = mix(color, vec3(0.78, 0.77, 0.74), slab)
-  color = mix(color, vec3(0.42, 0.44, 0.45).mul(ribs), shop)
+  color = mix(color, mix(shutter, interior, open), shopBand)
   color = mix(color, vec3(0.22, 0.2, 0.18), frame)
   color = mix(color, vec3(0.06, 0.075, 0.085), glass)
   m.colorNode = color
-  m.roughnessNode = mix(mix(float(0.92), float(0.55), shop), float(0.1), glass)
-  m.metalnessNode = glass.mul(0.35).add(shop.mul(0.5))
+  m.emissiveNode = interior.mul(open).mul(shopBand).mul(0.35)
+  m.roughnessNode = mix(mix(float(0.92), float(0.55), shopBand), float(0.1), glass)
+  m.metalnessNode = glass.mul(0.35).add(shopBand.mul(float(1).sub(open)).mul(0.5))
   return m
 }
 
@@ -95,8 +110,9 @@ export async function makeGeoWorld(scene, physics, region) {
     concrete: new T.MeshStandardNodeMaterial({ map: rock, color: 0xc9c6bd, roughness: 0.85 }),
     gravel: new T.MeshStandardNodeMaterial({ map: rock, color: 0x9c8a6e, roughness: 1 }),
     paint: new T.MeshStandardNodeMaterial({ color: 0xe9e4d2, roughness: 0.8 }),
-    yellow: new T.MeshStandardNodeMaterial({ color: 0xd9b443, roughness: 0.8 }),
-    facade: facadeMaterial(),
+    // Centre dashes: white on Nepali city roads such as Lakeside Road (reference photos).
+    yellow: new T.MeshStandardNodeMaterial({ color: 0xe6e3d6, roughness: 0.8 }),
+    facade: facadeMaterial(texture('textures/facade/white_rough_plaster_diff.jpg', true), texture('textures/facade/rough_plaster_brick_diff.jpg', true), texture('textures/facade/rusty_metal_shutter_diff.jpg', true)),
     roof: new T.MeshStandardNodeMaterial({ color: 0x8f8b84, roughness: 0.95, map: rock }),
     wall: new T.MeshStandardNodeMaterial({ color: 0xcfc4b2, roughness: 0.95, map: rock, flatShading: true, side: T.DoubleSide }),
     fence: fenceMaterial(),
@@ -122,6 +138,7 @@ export async function makeGeoWorld(scene, physics, region) {
   // Tapered concrete distribution pole (base at y = 0, unit height) and a steel crossarm.
   const poleShaft = new T.CylinderGeometry(0.1, 0.15, 1, 6).translate(0, 0.5, 0)
   const poleArm = new T.BoxGeometry(1.5, 0.08, 0.08)
+  const kit = createLakesideKit((file, colour) => texture(file, colour))
   const sky = await loadSky(scene)
   // Thin haze: the Himalaya is 30–45 km away and must stay visible.
   scene.fog = new T.FogExp2(0xa3b4c4, 0.00004)
@@ -213,7 +230,7 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   function buildingMesh(c) {
-    const wall = { pos: [], uv: [], color: [], index: [] }, roof = { pos: [], index: [] }, parapet = { pos: [], index: [] }
+    const wall = { pos: [], uv: [], color: [], front: [], floorBase: [], index: [] }, roof = { pos: [], index: [] }, parapet = { pos: [], index: [] }
     const col = new T.Color()
     for (const b of c.buildings) {
       let ring = b.ring.slice(0, -2) // drop closing point
@@ -223,12 +240,18 @@ export async function makeGeoWorld(scene, physics, region) {
       col.set(PLASTER[b.tone % PLASTER.length]).multiplyScalar(0.9 + (b.tone % 7) * 0.02)
       let u = 0
       const tall = b.top - b.bottom
+      // The street-facing wall of a detailed building gets a shopfront above its plinth.
+      const f = b.detail ? b.front : -1
+      const fmx = f >= 0 ? (b.ring[2 * f] + b.ring[2 * f + 2]) / 2 : 0, fmz = f >= 0 ? (b.ring[2 * f + 1] + b.ring[2 * f + 3]) / 2 : 0
+      const floorBase = f >= 0 ? Math.max(0, heightAt(fmx, fmz) + 0.45 - b.bottom) : 0.6
       for (let i = 0; i < ring.length; i += 2) {
         const ax = ring[i], az = ring[i + 1], bx = ring[(i + 2) % ring.length], bz = ring[(i + 3) % ring.length]
         const len = Math.hypot(bx - ax, bz - az), base = wall.pos.length / 3
         wall.pos.push(ax, b.bottom, az, bx, b.bottom, bz, bx, b.top, bz, ax, b.top, az)
         wall.uv.push(u, 0, u + len, 0, u + len, tall, u, tall)
         for (let v = 0; v < 4; v++) wall.color.push(col.r, col.g, col.b)
+        const isFront = f >= 0 && Math.hypot((ax + bx) / 2 - fmx, (az + bz) / 2 - fmz) < 0.05 ? 1 : 0
+        for (let v = 0; v < 4; v++) { wall.front.push(isFront); wall.floorBase.push(floorBase) }
         wall.index.push(base, base + 2, base + 1, base, base + 3, base + 2)
         u += len
       }
@@ -251,6 +274,7 @@ export async function makeGeoWorld(scene, physics, region) {
       const g = new T.BufferGeometry()
       g.setAttribute('position', new T.Float32BufferAttribute(wall.pos, 3)); g.setAttribute('uv', new T.Float32BufferAttribute(wall.uv, 2))
       g.setAttribute('color', new T.Float32BufferAttribute(wall.color, 3)); g.setIndex(wall.index)
+      g.setAttribute('front', new T.Float32BufferAttribute(wall.front, 1)); g.setAttribute('floorBase', new T.Float32BufferAttribute(wall.floorBase, 1))
       g.computeVertexNormals()
       const m = new T.Mesh(g, materials.facade); m.castShadow = m.receiveShadow = true; out.push(m)
     }
@@ -401,9 +425,15 @@ export async function makeGeoWorld(scene, physics, region) {
       const surface = m.userData.solidSurface || ([materials.facade, materials.roof].includes(m.material) ? 'stone' : null)
       if (!surface) continue
       const g = m.geometry
+      // Walls block from both sides. FIX_INTERNAL_EDGES orients contacts by face normal, and a
+      // car meeting a wall triangle from its back face drove straight through the building
+      // (tests/collisions.spec.js). It is kept only for drivable surfaces, where it stops
+      // the tyres catching on internal triangle edges.
+      const drivable = surface === 'concrete'
       add(RAPIER.ColliderDesc.trimesh(g.attributes.position.array, Uint32Array.from(g.index.array),
-        RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES).setFriction(0.7), surface)
+        drivable ? RAPIER.TriMeshFlags.FIX_INTERNAL_EDGES : undefined).setFriction(0.7), surface)
     }
+    for (const desc of kit.boatColliders(c, RAPIER)) add(desc.setFriction(0.6), 'wood')
     for (let i = 0; i < (c.poles || []).length; i += 5) {
       const [x, y, z, h] = c.poles.slice(i, i + 4)
       add(RAPIER.ColliderDesc.cylinder((h + 0.3) / 2, 0.15).setTranslation(x, y - 0.3 + (h + 0.3) / 2, z).setFriction(0.6), 'pole')
@@ -429,9 +459,9 @@ export async function makeGeoWorld(scene, physics, region) {
     try {
       const data = await (await fetch(root + c.file)).json()
       if (c.state !== 'loading') return
-      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [] })
+      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [], sidewalks: data.sidewalks || [], boats: data.boats || [] })
       const roads = roadMeshes(c)
-      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c), ...treeMeshes(c)]
+      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c), ...treeMeshes(c), ...kit.buildChunk(c, heightAt)]
       for (const m of c.meshes) group.add(m)
       c.state = 'ready'
     } catch (error) {
@@ -441,7 +471,12 @@ export async function makeGeoWorld(scene, physics, region) {
   }
   function unload(c) {
     removeColliders(c)
-    for (const m of c.meshes || []) { group.remove(m); if (m.isInstancedMesh) m.dispose(); else m.geometry.dispose() }
+    for (const m of c.meshes || []) {
+      group.remove(m)
+      if (m.isInstancedMesh) m.dispose(); else m.geometry.dispose()
+      // Per-chunk signboard material and its atlas texture.
+      if (m.userData.ownsMaterial) { m.material.map?.dispose(); m.material.dispose() }
+    }
     Object.assign(c, { state: 'idle', meshes: null, heights: null, mask: null, surfaceAt: null, roads: null, buildings: null, trees: null })
   }
 
@@ -527,7 +562,7 @@ export async function makeGeoWorld(scene, physics, region) {
       group.traverse(o => o.geometry?.dispose())
       scene.remove(group)
       for (const m of Object.values(materials)) m.dispose()
-      needles.dispose(); foliage.dispose(); foliageFar.dispose(); trunk.dispose(); poleShaft.dispose(); poleArm.dispose()
+      needles.dispose(); foliage.dispose(); foliageFar.dispose(); trunk.dispose(); poleShaft.dispose(); poleArm.dispose(); kit.dispose()
       for (const t of textures) t.dispose()
       sky?.dispose()
       scene.environment = null; scene.background = null; scene.fog = null

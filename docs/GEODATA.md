@@ -108,6 +108,32 @@ Browser test `tests/pokhara.spec.js`:
   - **Before tree LOD:** 51 FPS mean, 4.05 M triangles.
   - **After tree LOD:** 57.5 FPS mean, p95 16.8 ms, 270 draws, 2.9 M triangles, 12 chunks loaded.
 
+## Detailed street section: Lakeside Road (Hallan Chowk → ~470 m south)
+
+Configured in `src/config/regions.js` (`section`); built by the pipeline and `src/engine/lakeside.js`.
+
+- **Buildings (112):**
+  - real OSM footprints, with the street-facing wall and setback found automatically;
+  - shopfronts (roller shutters with some bays open and lit inside) only on the street-facing ground floor, on a raised concrete plinth with a step;
+  - full-width signboards with the **real name** of the OSM shop, hotel or restaurant inside or just in front of the building, in English and Devanagari where `name:ne` is tagged. 73 buildings have one; buildings with no mapped business get no invented sign;
+  - sloped corrugated awnings, balconies with railings on the upper floors;
+  - rooftop black water tanks on stands, stair rooms and rebar stubs;
+  - plaster tinted from a Lakeside palette, with exposed brick on some houses.
+- **Street:** paved sidewalks from the black-and-white striped kerb to the shopfronts, up to 6 m wide, stopping at side streets; white centre dashes; street lamps; utility poles and wires.
+- **Lake:** 32 wooden rowing boats near Barahi ghat, mostly blue with some red, pulled up on the shore or moored just off it. Boats on the shore are solid.
+- **POI data:** `data/raw/lakeside-pois.json` (Overpass, ODbL): 884 named places, 298 with Nepali names.
+- **Approximations:** facade layout (bays, balconies, awnings, tanks) is procedural, seeded per building, not modelled from each real building; signboard colours follow the business type, not the real sign.
+
+### Reference imagery (used for comparison only, not shipped)
+
+| Photo | Licence |
+|---|---|
+| [Lakeside Street Pokhara April 2026.jpg](https://commons.wikimedia.org/wiki/File:Lakeside_Street_Pokhara_April_2026.jpg) | CC BY-SA 4.0 |
+| [Lakeside Pokhara 2025.jpg](https://commons.wikimedia.org/wiki/File:Lakeside_Pokhara_2025.jpg) | CC0 |
+| [LakeSide Street - panoramio.jpg](https://commons.wikimedia.org/wiki/File:LakeSide_Street_-_panoramio.jpg) | CC BY-SA 3.0 |
+| [View of Lakeside Pokhara.jpg](https://commons.wikimedia.org/wiki/File:View_of_Lakeside_Pokhara.jpg) | CC BY-SA 4.0 |
+| [Phewa Lake Pokhara 2023 (5).jpg](https://commons.wikimedia.org/wiki/File:Phewa_Lake_Pokhara_2023_(5).jpg) | CC BY-SA 4.0 |
+
 ## Adding a region
 
 1. Add an entry to `src/config/regions.js`: origin, size (a multiple of `chunk`), DEM tile URL and OSM file path.

@@ -24,7 +24,17 @@ export const regions = Object.freeze([
     },
     osm: 'data/raw/pokhara-osm.json',
     // Walls, fences, power poles and street lamps (separate Overpass query; see docs/GEODATA.md).
-    barriers: 'data/raw/pokhara-barriers.json'
+    barriers: 'data/raw/pokhara-barriers.json',
+    // Detailed street section: Lakeside Road from Hallan Chowk south for ~470 m.
+    // Buildings here get the Nepali building kit and real shop/hotel signboards from OSM.
+    section: {
+      name: 'Lakeside Road, Hallan Chowk to Barahi',
+      road: 'Lakeside Road',
+      bounds: { x0: 380, x1: 720, z0: -90, z1: 420 },
+      corridor: 45,
+      pois: 'data/raw/lakeside-pois.json',
+      boats: { near: { x: 535, z: 577 }, count: 32 }
+    }
   }
 ])
 

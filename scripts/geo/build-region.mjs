@@ -243,6 +243,8 @@ for (const f of polys('building')) {
 }
 log(`buildings: ${buildings.length} (${tagged} with OSM height/levels)`)
 
+
+
 // Trees: denser inside mapped forest, sparse in scrub, procedural on steep open ground.
 const trees = []
 let mapped = 0, procedural = 0
@@ -308,6 +310,127 @@ for (const p of poles) p.y = sampleGrid(height, p.x, p.z)
 for (const b of barriers) b.base = Array.from({ length: b.pts.length / 2 }, (_, k) => +sampleGrid(height, b.pts[2 * k], b.pts[2 * k + 1]).toFixed(2))
 log(`barriers: ${barriers.length} (${barriers.map(b => b.kind).join(', ')}), poles: ${poles.length} (${osmPoles} from OSM), wire spans: ${wires.length}`)
 
+// --- detailed street section ----------------------------------------------------------
+// Buildings along the section road get: the wall that faces the street, its setback, and
+// the real name (English + Nepali where tagged) of the shop/hotel/restaurant mapped in or
+// just in front of it. Sidewalks, lamps and boats are added for the same stretch.
+const section = region.section
+const sidewalks = [], boats = []
+let signed = 0, detailed = 0
+if (section) {
+  const sb = section.bounds
+  const inSection = (x, z) => x >= sb.x0 && x <= sb.x1 && z >= sb.z0 && z <= sb.z1
+  const mainRuns = roads.filter(r => r.name === section.road)
+  const segDistance = (x, z, list) => {
+    let best = Infinity
+    for (const r of list) for (let k = 0; k < r.flat.length / 2 - 1; k++) {
+      const ax = r.flat[2 * k], az = r.flat[2 * k + 1], dx = r.flat[2 * k + 2] - ax, dz = r.flat[2 * k + 3] - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+      best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t) - r.width / 2)
+    }
+    return best
+  }
+  const PRIORITY = ['tourism', 'amenity', 'shop', 'office', 'craft']
+  const pois = existsSync(section.pois) ? JSON.parse(readFileSync(section.pois, 'utf8')).elements.filter(e => e.tags?.name).map(e => {
+    const lat = e.lat ?? e.center?.lat, lon = e.lon ?? e.center?.lon, q = proj.toLocal(lat, lon), t = e.tags
+    const kind = PRIORITY.find(k => t[k])
+    return { x: q.x, z: q.z, en: t['name:en'] || (/[\u0900-\u097F]/.test(t.name) ? '' : t.name), ne: t['name:ne'] || (/[\u0900-\u097F]/.test(t.name) ? t.name : ''), kind: kind ? `${kind}=${t[kind]}` : 'place', rank: kind ? PRIORITY.indexOf(kind) : 9 }
+  }).filter(p => p.en || p.ne) : []
+  const drivable = roads.filter(r => !r.bridge)
+  for (const b of buildings) {
+    const r = b.ring, n = r.length / 2 - 1
+    let cx = 0, cz = 0
+    for (let i = 0; i < n; i++) { cx += r[2 * i]; cz += r[2 * i + 1] }
+    cx /= n; cz /= n
+    if (!inSection(cx, cz) || segDistance(cx, cz, mainRuns) > section.corridor) continue
+    // Street-facing wall: the edge whose midpoint is closest to any drivable road.
+    let front = 0, setback = Infinity
+    for (let i = 0; i < n; i++) {
+      const mx = (r[2 * i] + r[2 * i + 2]) / 2, mz = (r[2 * i + 1] + r[2 * i + 3]) / 2, d = segDistance(mx, mz, drivable)
+      if (d < setback) { setback = d; front = i }
+    }
+    b.detail = 1; b.front = front; b.setback = +Math.max(0, setback).toFixed(2); detailed++
+    const fx = (r[2 * front] + r[2 * front + 2]) / 2, fz = (r[2 * front + 1] + r[2 * front + 3]) / 2
+    const candidates = pois.filter(p => inRing(p.x, p.z, r) || Math.hypot(p.x - fx, p.z - fz) < 7)
+      .sort((a, c) => a.rank - c.rank || Math.hypot(a.x - fx, a.z - fz) - Math.hypot(c.x - fx, c.z - fz))
+    if (candidates.length) { const p = candidates[0]; b.sign = { en: p.en, ne: p.ne, kind: p.kind }; signed++ }
+  }
+  // Sidewalks: paved from the kerb to the shopfronts (Lakeside is paved, not grass), up to
+  // 6 m. Width comes from real distances: to the nearest building outline on that side, and
+  // the sidewalk stops where a side street meets the road.
+  const nearBuildings = buildings.filter(b => { const c = bounds(b.ring); return c.x1 > sb.x0 - 20 && c.x0 < sb.x1 + 20 && c.z1 > sb.z0 - 20 && c.z0 < sb.z1 + 20 })
+  const others = roads.filter(r => r.name !== section.road && !r.bridge)
+  const rayToBuilding = (x, z, nx, nz, max) => {
+    let best = max
+    for (const b of nearBuildings) {
+      const r = b.ring
+      for (let i = 0; i < r.length - 2; i += 2) {
+        // ray (x,z)+t(nx,nz) against segment r[i]..r[i+2]
+        const ax = r[i], az = r[i + 1], ex = r[i + 2] - ax, ez = r[i + 3] - az, den = nx * ez - nz * ex
+        if (Math.abs(den) < 1e-9) continue
+        const t = ((ax - x) * ez - (az - z) * ex) / den, u2 = ((ax - x) * nz - (az - z) * nx) / den
+        if (t > 0 && t < best && u2 >= 0 && u2 <= 1) best = t
+      }
+    }
+    return best
+  }
+  for (const r of mainRuns) {
+    const n = r.flat.length / 2
+    for (const side of [-1, 1]) {
+      let run = null
+      for (let k = 0; k < n; k++) {
+        const x = r.flat[2 * k], z = r.flat[2 * k + 1]
+        if (!inSection(x, z)) { run = null; continue }
+        const a = Math.max(0, k - 1), c = Math.min(n - 1, k + 1)
+        const dx = r.flat[2 * c] - r.flat[2 * a], dz = r.flat[2 * c + 1] - r.flat[2 * a + 1], l = Math.hypot(dx, dz) || 1
+        const nx = side * dz / l, nz = -side * dx / l
+        const kx = x + nx * r.width / 2, kz = z + nz * r.width / 2
+        const sideStreet = segDistance(kx + nx * 1.2, kz + nz * 1.2, others) < 0.5
+        const width = Math.min(6, rayToBuilding(kx, kz, nx, nz, 6.4) - 0.15)
+        if (sideStreet || width < 0.9 || maskAt(kx + nx * 1, kz + nz * 1) === MASK.water) { run = null; continue }
+        if (!run) { run = { side, roadWidth: r.width, pts: [], widths: [] }; sidewalks.push(run) }
+        run.pts.push(+x.toFixed(2), +z.toFixed(2)); run.widths.push(+width.toFixed(1))
+        // Paved: no grass or trees on the sidewalk.
+        for (let o = 0; o <= width; o += 1) { const k2 = Math.round(gz(kz + nz * o)) * N + Math.round(gx(kx + nx * o)); if (mask[k2] !== MASK.building) mask[k2] = MASK.road }
+      }
+    }
+  }
+  for (let i = trees.length - 4; i >= 0; i -= 4) if (maskAt(trees[i], trees[i + 2]) === MASK.road) trees.splice(i, 4)
+  for (let i = sidewalks.length - 1; i >= 0; i--) if (sidewalks[i].pts.length < 6) sidewalks.splice(i, 1)
+  // Street lamps along the section road, alternating sides every 30 m at the kerb.
+  for (const r of mainRuns) {
+    let carried = 0, side = 1
+    for (let k = 1; k < r.flat.length / 2; k++) {
+      const ax = r.flat[2 * k - 2], az = r.flat[2 * k - 1], bx = r.flat[2 * k], bz = r.flat[2 * k + 1], len = Math.hypot(bx - ax, bz - az)
+      carried += len
+      if (carried < 30 || !inSection(bx, bz)) continue
+      carried = 0; side = -side
+      const off = r.width / 2 + 0.45, x = bx + side * (bz - az) / len * off, z = bz - side * (bx - ax) / len * off
+      const m = maskAt(x, z)
+      if (m === MASK.building || m === MASK.water || poles.some(p => (p.x - x) ** 2 + (p.z - z) ** 2 < 9)) continue
+      poles.push({ x, z, y: sampleGrid(height, x, z), height: 7, kind: 'lamp', source: 'procedural' })
+    }
+  }
+  // Rowing boats along the lake shore nearest the section's ghat: half pulled up on the
+  // concrete shore, half moored just off it.
+  const lake = lakes.find(l => /phewa|फेवा/i.test(l.name)) || lakes[0]
+  if (lake && section.boats) {
+    const ring = lake.rings[0], near = section.boats.near, shore = []
+    for (let i = 0; i < ring.length - 2; i += 2) { const d = Math.hypot(ring[i] - near.x, ring[i + 1] - near.z); if (d < 260) shore.push([ring[i], ring[i + 1], ring[i + 2], ring[i + 3], d]) }
+    shore.sort((a, b) => a[4] - b[4])
+    for (let i = 0; i < Math.min(section.boats.count, shore.length * 3); i++) {
+      const [ax, az, bx, bz] = shore[Math.floor(i / 3) % shore.length], t = (i % 3 + 0.5) / 3
+      const x = ax + (bx - ax) * t, z = az + (bz - az) * t, len = Math.hypot(bx - ax, bz - az) || 1
+      // Lake interior is to the left of the ring direction for a counter-clockwise ring; test both.
+      let nx = -(bz - az) / len, nz = (bx - ax) / len
+      if (!inPolygon(x + nx * 4, z + nz * 4, lake.rings)) { nx = -nx; nz = -nz }
+      const afloat = i % 2 === 0, out = afloat ? 3 + hash(`b${i}`) * 6 : -1.5
+      const px = x + nx * out, pz = z + nz * out
+      boats.push({ x: +px.toFixed(2), z: +pz.toFixed(2), y: +(afloat ? lake.level + 0.25 : sampleGrid(height, px, pz)).toFixed(2), yaw: +(Math.atan2(nx, nz) + (hash(`y${i}`) - 0.5) * 0.5).toFixed(2), afloat, tone: [0, 1, 3, 0, 2, 1, 3, 0][i % 8] }) // mostly blue hulls, about one in eight red (reference photos)
+    }
+  }
+  log(`section "${section.name}": ${detailed} detailed buildings (${signed} with real OSM names), ${sidewalks.length} sidewalk runs, ${poles.filter(p => p.kind === 'lamp').length} lamps, ${boats.length} boats`)
+}
 // --- chunks --------------------------------------------------------------------------
 rmSync(out, { recursive: true, force: true })
 mkdirSync(`${out}/chunks`, { recursive: true })
@@ -320,7 +443,7 @@ for (let cz = 0; cz < chunksPerSide; cz++) for (let cx = 0; cx < chunksPerSide; 
     const src = (cz * (per - 1) + j) * N + cx * (per - 1) + i
     h[j * per + i] = height[src]; m[j * per + i] = mask[src]
   }
-  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [], barriers: [], poles: [], wires: [] })
+  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [], barriers: [], poles: [], wires: [], sidewalks: [], boats: [] })
 }
 const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * chunksPerSide + cx] }
 // Send each intersected tile its road segments. Tangents continue across tile bounds;
@@ -350,6 +473,8 @@ for (const r of roads) {
 for (const b of buildings) { const c = bounds(b.ring); chunkAt((c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2).buildings.push(b) }
 for (let i = 0; i < trees.length; i += 4) chunkAt(trees[i], trees[i + 2]).trees.push(...trees.slice(i, i + 4))
 for (const b of barriers) chunkAt(b.pts[0], b.pts[1]).barriers.push(b)
+for (const w of sidewalks) chunkAt(w.pts[0], w.pts[1]).sidewalks.push(w)
+for (const b of boats) chunkAt(b.x, b.z).boats.push(b)
 for (const p of poles) chunkAt(p.x, p.z).poles.push(+p.x.toFixed(2), +p.y.toFixed(2), +p.z.toFixed(2), p.height, p.kind === 'lamp' ? 1 : 0)
 // Wire spans: top-of-pole to top-of-pole, owned by the chunk at the span's midpoint.
 for (const [a, b] of wires) chunkAt((a.x + b.x) / 2, (a.z + b.z) / 2).wires.push(...[a.x, a.y + a.height - 0.4, a.z, b.x, b.y + b.height - 0.4, b.z].map(v => +v.toFixed(2)))

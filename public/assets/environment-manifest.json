@@ -88,5 +88,185 @@
     "attributionRequired": false,
     "status": "bundled",
     "md5": "d29c7895fa9e39a23b5d8d938bab06f5"
+  },
+  {
+    "name": "white_rough_plaster diff",
+    "path": "/assets/textures/facade/white_rough_plaster_diff.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/white_rough_plaster",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "8de3dbca955bc3c719863015b6542326d76e2004c5d4a1f60928525a2031a71a"
+  },
+  {
+    "name": "white_rough_plaster nor_gl",
+    "path": "/assets/textures/facade/white_rough_plaster_nor_gl.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/white_rough_plaster",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "29420864bc82c81d0ca0f23420ddc669ad2ab74b6dd2fb6a2c93db4f315a033d"
+  },
+  {
+    "name": "white_rough_plaster rough",
+    "path": "/assets/textures/facade/white_rough_plaster_rough.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/white_rough_plaster",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "fbb5eee21c51e2495c0f61ea42b8b4ebbb9f7e8dc98d8ac65dfb6cd08f2194c2"
+  },
+  {
+    "name": "rough_plaster_brick diff",
+    "path": "/assets/textures/facade/rough_plaster_brick_diff.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/rough_plaster_brick",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "19573cc0394bab446d7e22b0cb53eeac6c06c56af81c82ffb9ff14b2c4f67174"
+  },
+  {
+    "name": "rough_plaster_brick nor_gl",
+    "path": "/assets/textures/facade/rough_plaster_brick_nor_gl.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/rough_plaster_brick",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "02991e6089c683d92af562ae46a9bc93e448290e9be6affa1508a9469035e910"
+  },
+  {
+    "name": "rough_plaster_brick rough",
+    "path": "/assets/textures/facade/rough_plaster_brick_rough.jpg",
+    "author": "Rob Tuytel",
+    "source": "https://polyhaven.com/a/rough_plaster_brick",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "c1df3020e922acfd53288f2a18030802bb097c125b46adaef39e33500229eaa4"
+  },
+  {
+    "name": "rusty_metal_shutter diff",
+    "path": "/assets/textures/facade/rusty_metal_shutter_diff.jpg",
+    "author": "Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/rusty_metal_shutter",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "979b0f9db0194b6f1588492ade6627be4f86f8807c6593679ca1eb1d604622f4"
+  },
+  {
+    "name": "rusty_metal_shutter nor_gl",
+    "path": "/assets/textures/facade/rusty_metal_shutter_nor_gl.jpg",
+    "author": "Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/rusty_metal_shutter",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "b27a8f9548984624ae5bd338da7f068e571b7a40978041c687b73a95377f6c72"
+  },
+  {
+    "name": "rusty_metal_shutter rough",
+    "path": "/assets/textures/facade/rusty_metal_shutter_rough.jpg",
+    "author": "Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/rusty_metal_shutter",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "d62c4446834a17b9e6fdb51ee720cecaf7d05e015905354435406ce5ed98505a"
+  },
+  {
+    "name": "corrugated_iron_02 diff",
+    "path": "/assets/textures/facade/corrugated_iron_02_diff.jpg",
+    "author": "Jenelle van Heerden, Sergej Majboroda",
+    "source": "https://polyhaven.com/a/corrugated_iron_02",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "7a7b43099d015c1b08ebb175da5965caeae44b86de65a727b3fffa20a7c69a93"
+  },
+  {
+    "name": "corrugated_iron_02 nor_gl",
+    "path": "/assets/textures/facade/corrugated_iron_02_nor_gl.jpg",
+    "author": "Jenelle van Heerden, Sergej Majboroda",
+    "source": "https://polyhaven.com/a/corrugated_iron_02",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "9743c93668689c36a67e9c4dc8d6a0870fe91202f82dcdaf70ddc330c12f9ecb"
+  },
+  {
+    "name": "corrugated_iron_02 rough",
+    "path": "/assets/textures/facade/corrugated_iron_02_rough.jpg",
+    "author": "Jenelle van Heerden, Sergej Majboroda",
+    "source": "https://polyhaven.com/a/corrugated_iron_02",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "56ec8d8b04bac56b5d85ee2f35256b7b00d8c7a0ef13e6791cdabc5c05ed2f4b"
+  },
+  {
+    "name": "square_concrete_pavers diff",
+    "path": "/assets/textures/facade/square_concrete_pavers_diff.jpg",
+    "author": "Amal Kumar",
+    "source": "https://polyhaven.com/a/square_concrete_pavers",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "3b28251fd35ede8efccb13f16aa797b1a3e399f7ad9448444b1f02370af1a3f0"
+  },
+  {
+    "name": "square_concrete_pavers nor_gl",
+    "path": "/assets/textures/facade/square_concrete_pavers_nor_gl.jpg",
+    "author": "Amal Kumar",
+    "source": "https://polyhaven.com/a/square_concrete_pavers",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "b1dc1be9f2b16074c1b63f0c54dafd31237ddbc5a79e0d7654636db75b2973ec"
+  },
+  {
+    "name": "square_concrete_pavers rough",
+    "path": "/assets/textures/facade/square_concrete_pavers_rough.jpg",
+    "author": "Amal Kumar",
+    "source": "https://polyhaven.com/a/square_concrete_pavers",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "a993c1db60d4f3a3d9343537d4aa614182bce4dd045c4798744509c7a6f105a5"
+  },
+  {
+    "name": "concrete_wall_006 diff",
+    "path": "/assets/textures/facade/concrete_wall_006_diff.jpg",
+    "author": "Dario Barresi, Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/concrete_wall_006",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "fea247dd085cd05d8deb335234c834764d622029da351f8bcc8913935316bacd"
+  },
+  {
+    "name": "concrete_wall_006 nor_gl",
+    "path": "/assets/textures/facade/concrete_wall_006_nor_gl.jpg",
+    "author": "Dario Barresi, Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/concrete_wall_006",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "4ff16bb96fc2df3ef71d22007151aff1d8bf7cb10a493d3f8e973213a99dd428"
+  },
+  {
+    "name": "concrete_wall_006 rough",
+    "path": "/assets/textures/facade/concrete_wall_006_rough.jpg",
+    "author": "Dario Barresi, Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/concrete_wall_006",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "sha256": "ceee98c940b8f1e49169af880497aa60eaae5de0ac5b3603aa753b76f687c455"
   }
 ]
