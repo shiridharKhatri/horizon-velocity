@@ -45,6 +45,10 @@ main,
 .scene canvas {
   display: block;
 }
+.scene.driving,
+.scene.driving canvas {
+  cursor: none;
+}
 .gameTop,
 .brand,
 .panelTop,

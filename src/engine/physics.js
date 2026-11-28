@@ -364,15 +364,17 @@ export async function createPhysics(options = {}) {
     // steering asks for (capped at what the tyres can deliver). It only removes excess yaw,
     // so it never adds rotation and cannot overcorrect into the opposite slide.
     // Fades in with rear slip; a hard on/off threshold made the car weave.
-    const engage = clamp((rearSlip - 0.03) / 0.09, 0, 1) * clamp((speed - 4) / 6, 0, 1)
+    const slipEngage = clamp((rearSlip - 0.04) / 0.10, 0, 1) * clamp((speed - 4) / 6, 0, 1)
+    const speedDamp = clamp((speed - 14) / 20, 0, 1) * 0.55
+    const engage = Math.max(slipEngage, speedDamp)
     if (stabilityAssist > 0 && contacts >= 3 && !input.handbrake && engage > 0) {
-      const reachable = cfg.grip * G / Math.max(speed, 1)
+      const reachable = cfg.grip * 1.15 * G / Math.max(speed, 1)
       const desired = clamp(Math.tan(steerAngle) * forwardSpeed / cfg.wheelbase, -reachable, reachable)
       const yawRate = angvel.dot(up)
       const excess = Math.sign(yawRate) === Math.sign(desired) || desired === 0
         ? Math.sign(yawRate) * Math.max(0, Math.abs(yawRate) - Math.abs(desired))
         : yawRate
-      torque.copy(up).multiplyScalar(-excess * engage * cfg.inertia.yaw * stabilityAssist * 4 * dt)
+      torque.copy(up).multiplyScalar(-excess * engage * cfg.inertia.yaw * stabilityAssist * 2.8 * dt)
       body.applyTorqueImpulse(torque, true)
     }
     lastRearSlip = rearSlip
@@ -483,6 +485,16 @@ export async function createPhysics(options = {}) {
     setAutomatic(value) { automatic = Boolean(value) },
     /** 0 = pristine, 1 = wrecked; heavy damage costs engine power. */
     setDamage(d) { damage = clamp(d, 0, 1) },
+    setWheelLayout(track = handling.track, wheelbase = handling.wheelbase) {
+      for (let i = 0; i < 4; i++) {
+        const front = i < 2
+        const x = (i % 2 ? -1 : 1) * track / 2
+        const z = (front ? 1 : -1) * wheelbase / 2
+        wheels[i].mount.set(x, mountY, z)
+        wheels[i].x = renderedWheels[i].x = x
+        wheels[i].z = renderedWheels[i].z = z
+      }
+    },
     dispose() {
     if (!disposed) { disposed = true; events.free(); world.free() }
   } }

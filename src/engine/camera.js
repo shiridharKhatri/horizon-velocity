@@ -19,10 +19,18 @@ export function createCameraRig(camera, options = {}) {
   const tune = { distance: 5.9, height: 1.75, fov: 55, fovGain: 0.16, ...options }
   const eye = new T.Vector3(), look = new T.Vector3(), target = new T.Vector3(), forward = new T.Vector3()
   let orbitAngle = 0, yaw = 0, pitch = 0, fov = tune.fov, height = tune.height, snap = true, shake = 0, reach = Infinity
+  let lookYaw = 0, lookPitch = 0, lookIdle = 0
 
   return {
     /** Jump straight to the target next frame (after a reset or a view change). */
-    cut() { snap = true; reach = Infinity; shake = 0 },
+    cut() { snap = true; reach = Infinity; shake = 0; lookYaw = 0; lookPitch = 0; lookIdle = 0 },
+    /** Free-look camera offset while driving (mouse look / GTA orbit). */
+    look(dx = 0, dy = 0, sensitivity = 1) {
+      const s = 0.0045 * sensitivity
+      lookYaw = wrap(lookYaw - dx * s)
+      lookPitch = T.MathUtils.clamp(lookPitch + dy * s * 0.75, -0.24, 0.72)
+      lookIdle = 0
+    },
     /** Brief jolt after a crash; amount in metres, decays quickly. */
     shake(amount) { shake = Math.min(0.35, shake + amount) },
     update(dt, pose, { mode, view, orbit, zoom, groundAt, clip, reducedMotion = false, cameraDistance = tune.distance, cameraHeight = tune.height, cameraSensitivity = 1 }) {
@@ -33,6 +41,16 @@ export function createCameraRig(camera, options = {}) {
       if (upright < 0.45 && mounts[view]) view = 0
       const carPitch = Math.asin(T.MathUtils.clamp(-forward.y, -1, 1))
       const speed = (pose.speed || 0) / 3.6
+      if (mode === 'drive' && speed > 2.5 && (lookYaw !== 0 || lookPitch !== 0)) {
+        lookIdle += dt
+        if (lookIdle > 1.4) {
+          const recenter = ease(1.8, dt)
+          lookYaw *= 1 - recenter
+          lookPitch *= 1 - recenter
+          if (Math.abs(lookYaw) < 0.001) lookYaw = 0
+          if (Math.abs(lookPitch) < 0.001) lookPitch = 0
+        }
+      }
 
       if (mode === 'garage' || mode === 'photo') {
         eye.set(Math.sin(orbit) * zoom, 1.6 + zoom * 0.08, Math.cos(orbit) * zoom).add(p)
@@ -44,7 +62,14 @@ export function createCameraRig(camera, options = {}) {
       } else if (mounts[view]) {
         const m = mounts[view]
         camera.position.set(...m.eye).applyQuaternion(q).add(p)
-        target.set(...m.look).applyQuaternion(q).add(p)
+        const glance = T.MathUtils.clamp(lookYaw, -1.2, 1.2)
+        const tilt = T.MathUtils.clamp(lookPitch, -0.24, 0.35)
+        const dist = 15
+        target.set(
+          m.look[0] + Math.sin(glance) * dist,
+          m.look[1] - Math.sin(tilt) * dist * 0.6,
+          m.eye[2] + Math.cos(glance) * dist
+        ).applyQuaternion(q).add(p)
         fov += (68 - fov) * ease(6, dt)
       } else {
         // Heading lag scales with speed so slow manoeuvres stay responsive.
@@ -52,9 +77,11 @@ export function createCameraRig(camera, options = {}) {
         if (view === 4 && !reducedMotion) orbitAngle += dt * 0.24 * cameraSensitivity
         yaw += wrap(carYaw + (view === 4 ? orbitAngle + 0.85 : 0) - yaw) * lag
         pitch += (T.MathUtils.clamp(carPitch, -0.25, 0.25) * 0.6 - pitch) * (snap ? 1 : ease(3, dt))
+        const activeYaw = mode === 'drive' ? yaw + lookYaw : yaw
+        const activePitch = mode === 'drive' ? pitch + lookPitch : pitch
         const distance = cameraDistance + (view === 1 || view === 4 ? 3.2 : 0) + Math.min(speed, 70) * 0.014
         height += (cameraHeight + (view === 1 || view === 4 ? 0.8 : 0) - height) * (snap ? 1 : ease(5, dt))
-        eye.set(-Math.sin(yaw) * distance, height + Math.sin(pitch) * distance, -Math.cos(yaw) * distance).add(p)
+        eye.set(-Math.sin(activeYaw) * distance, height + Math.sin(activePitch) * distance, -Math.cos(activeYaw) * distance).add(p)
         const ground = groundAt ? groundAt(eye.x, eye.z) + 0.7 : -Infinity
         if (eye.y < ground) { height += ground - eye.y; eye.y = ground }
         // Pull in front of walls and other solid objects between the car and the camera.
@@ -66,7 +93,8 @@ export function createCameraRig(camera, options = {}) {
           reach = allowed < reach ? allowed : reach + (allowed - reach) * ease(2.5, dt)
           if (reach < full - 0.01) eye.sub(look).multiplyScalar(Math.max(0.01, reach / full)).add(look)
         } else reach = Infinity
-        look.set(Math.sin(yaw) * 3, 0.78, Math.cos(yaw) * 3).add(p)
+        const lookY = mode === 'drive' ? 0.78 - lookPitch * 1.4 : 0.78
+        look.set(Math.sin(activeYaw) * 3, lookY, Math.cos(activeYaw) * 3).add(p)
         // Locked to the car each frame. Easing the position made its lag behind the car
         // depend on frame length (about speed × frame-time change / 2), so uneven frames shook
         // the car on screen by 3–6 cm (tests/jitter.spec.js). The chase still feels smooth:

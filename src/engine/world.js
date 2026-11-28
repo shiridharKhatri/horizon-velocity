@@ -130,7 +130,7 @@ export async function makeWorld(scene, physics){
   g.setAttribute('color',new T.Float32BufferAttribute(colors,3))
   g.computeVertexNormals()
   mesh(g,terrainMaterial(grass,rock,background))
-  if(!background)solidMesh(g,'terrain')
+  solidMesh(g,'terrain')
  }
  terrain(1160,192,false);terrain(2600,320,true)
  const asphalt=new T.MeshStandardMaterial({map:texture('textures/asphalt-diffuse.jpg',true),normalMap:texture('textures/asphalt-nor_gl.jpg'),roughnessMap:texture('textures/asphalt-rough.jpg'),normalScale:new T.Vector2(.35,.35),color:0xc2c2c2})
@@ -250,7 +250,9 @@ export async function makeWorld(scene, physics){
   }
   return null
  }
- return {route,nearestRoad,surfaceAt(x,z){const d=roadDistance(x,z);return d<6?'asphalt':d<7.1?'gravel':'grass'},heightAt:(x,z)=>land(x,z),
+ const worldHeight=(x,z)=>Math.max(Math.abs(x-NEAR_CX),Math.abs(z-NEAR_CZ))>NEAR_HALF?distantHeight(x,z):land(x,z)
+ const outOfBounds=(p)=>Math.max(Math.abs(p.x-NEAR_CX),Math.abs(p.z-NEAR_CZ))>1240
+ return {route,nearestRoad,outOfBounds,surfaceAt(x,z){const d=roadDistance(x,z);return d<6?'asphalt':d<7.1?'gravel':'grass'},heightAt:worldHeight,
   // Grass grows off the tarmac and gravel, on ground that is not steep rock.
   grassAllowed(x,z){const d=roadDistance(x,z);if(d<7.6)return false;const e=1.5,h=land(x,z,d);return Math.abs(land(x+e,z,d)-h)+Math.abs(land(x,z+e,d)-h)<1.1},setShadowRange(r){shadowRange=r;cellX=undefined},gripAt(x,z){const d=roadDistance(x,z);return d<6?1:d<7.1?.82:.73},get activeChunks(){return activeChunks},breakMarker,update(pos){
   for(const l of loose){const t=l.body.translation(),r=l.body.rotation();l.mesh.position.set(t.x,t.y,t.z);l.mesh.quaternion.set(r.x,r.y,r.z,r.w)}

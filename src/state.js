@@ -1,5 +1,6 @@
 import { difficulties } from "./config/race.js";
 import { regions } from "./config/regions.js";
+import { cars } from "./config/cars.js";
 import { defaultBindings } from "./engine/input.js";
 export const drivingDefaults = {
   drivingMode: "Casual", steeringSensitivity: 1, controllerSensitivity: 1,
@@ -29,6 +30,7 @@ export const defaults = {
   // Circuit progression
   difficulty: "Medium",
   region: "alpine",
+  car: cars[0].id,
   races: 0,
   wins: 0,
   bestRace: 0,
@@ -54,6 +56,7 @@ export function sanitize(raw = {}) {
   if (!/^#[a-f0-9]{6}$/i.test(p.paint)) p.paint = defaults.paint;
   if (!(p.difficulty in difficulties)) p.difficulty = defaults.difficulty;
   if (!regions.some((r) => r.id === p.region)) p.region = defaults.region;
+  if (!cars.some((c) => c.id === p.car)) p.car = defaults.car;
   for (const key of ["best", "races", "wins", "bestRace", "bestLap"])
     if (!Number.isFinite(p[key]) || p[key] < 0) p[key] = 0;
   p.wins = Math.min(p.wins, p.races);

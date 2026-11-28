@@ -31,8 +31,46 @@ function contactFamily(material) {
   return 'metal'
 }
 
-// Oscillator pair provides the harmonics of the fictional drivetrain.
+const defaultProfile = {
+  rpmScale: 1,
+  orders: [[4, 'sawtooth', 0.56], [2, 'triangle', 0.34], [8, 'sawtooth', 0.3], [6, 'sawtooth', 0.16]],
+  cutoffBase: 380, cutoffSpan: 2400, formantHz: 1850, formantQ: 1.6, formantDb: 6,
+  drive: 2.3, gain: 0.038, turbo: 0, turboMaxHz: 3800, blowOff: false, burble: 0.15,
+}
+
+function makeCurve(drive = 2) {
+  const n = 256, curve = new Float32Array(n)
+  for (let i = 0; i < n; i++) {
+    const x = (i * 2) / (n - 1) - 1
+    curve[i] = Math.tanh(x * drive)
+  }
+  return curve
+}
+
+// Multi-order harmonic synthesis models crank layout, induction resonance, turbo spool & overrun.
 export class MotorSound {
+  constructor(profile = defaultProfile) {
+    this.profile = { ...defaultProfile, ...profile }
+    this.boost = 0
+    this.prevThrottle = 0
+    this.lastEventAt = 0
+  }
+
+  setProfile(profile) {
+    this.profile = { ...defaultProfile, ...profile }
+    if (!this.ctx || !this.oscillators) return
+    const t = this.ctx.currentTime
+    this.shaper.curve = makeCurve(this.profile.drive)
+    this.formant.frequency.setTargetAtTime(this.profile.formantHz, t, 0.08)
+    this.formant.Q.setTargetAtTime(this.profile.formantQ, t, 0.08)
+    this.formant.gain.setTargetAtTime(this.profile.formantDb, t, 0.08)
+    this.oscillators.forEach((osc, i) => {
+      const [_, type, gain] = this.profile.orders[i] || [1, 'sine', 0]
+      osc.type = type
+      this.harmGains[i].gain.setTargetAtTime(gain, t, 0.05)
+    })
+  }
+
   async start() {
     try {
       if (!this.ctx) {
@@ -41,16 +79,41 @@ export class MotorSound {
         this.output.gain.value = 0
         this.output.connect(this.ctx.destination)
         this.filter = this.ctx.createBiquadFilter()
-        this.filter.frequency.value = 280
-        this.filter.Q.value = .65
-        this.filter.connect(this.output)
-        this.oscillators = ['sawtooth','triangle'].map(type => {
-          const oscillator = this.ctx.createOscillator()
-          oscillator.type = type
-          oscillator.connect(this.filter)
-          oscillator.start()
-          return oscillator
+        this.filter.type = 'lowpass'
+        this.filter.frequency.value = 380
+        this.filter.Q.value = 0.85
+        this.formant = this.ctx.createBiquadFilter()
+        this.formant.type = 'peaking'
+        this.formant.frequency.value = this.profile.formantHz
+        this.formant.Q.value = this.profile.formantQ
+        this.formant.gain.value = this.profile.formantDb
+        this.shaper = this.ctx.createWaveShaper()
+        this.shaper.curve = makeCurve(this.profile.drive)
+        this.shaper.oversample = '2x'
+        this.shaper.connect(this.formant).connect(this.filter).connect(this.output)
+
+        this.harmGains = []
+        this.oscillators = Array.from({ length: 4 }, (_, i) => {
+          const osc = this.ctx.createOscillator()
+          const g = this.ctx.createGain()
+          const [order, type, level] = this.profile.orders[i] || [i + 1, 'sine', 0]
+          osc.type = type
+          osc.frequency.value = 40 * order
+          g.gain.value = level
+          osc.connect(g).connect(this.shaper)
+          osc.start()
+          this.harmGains.push(g)
+          return osc
         })
+
+        // Continuous compressor whine (active on turbocharged profiles).
+        this.turboOsc = this.ctx.createOscillator()
+        this.turboOsc.type = 'sine'
+        this.turboGain = this.ctx.createGain()
+        this.turboGain.gain.value = 0
+        this.turboOsc.connect(this.turboGain).connect(this.ctx.destination)
+        this.turboOsc.start()
+
         this.outside = this.ctx.createGain()
         this.outside.gain.value = 0
         this.outside.connect(this.ctx.destination)
@@ -86,16 +149,66 @@ export class MotorSound {
     }
   }
 
-  update(rpm, volume) {
+  triggerBurst(kind, volume) {
+    if (!this.ctx || !this.noiseBuffer || volume <= 0) return
+    const t = this.ctx.currentTime
+    if (t - this.lastEventAt < 0.28) return
+    this.lastEventAt = t
+    const count = kind === 'bov' ? 3 : 2 + Math.floor(Math.random() * 2)
+    for (let i = 0; i < count; i++) {
+      const at = t + i * (kind === 'bov' ? 0.055 : 0.08 + Math.random() * 0.05)
+      const src = this.ctx.createBufferSource()
+      src.buffer = this.noiseBuffer
+      const bp = this.ctx.createBiquadFilter()
+      bp.type = 'bandpass'
+      bp.frequency.value = kind === 'bov' ? 2800 - i * 420 : 190 + Math.random() * 140
+      bp.Q.value = kind === 'bov' ? 2.8 : 1.1
+      const g = this.ctx.createGain()
+      const amp = volume * (kind === 'bov' ? 0.055 * (1 - i * 0.25) : 0.08 * this.profile.burble)
+      g.gain.setValueAtTime(0.0001, at)
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0002, amp), at + 0.012)
+      g.gain.exponentialRampToValueAtTime(0.0001, at + (kind === 'bov' ? 0.07 : 0.11))
+      src.connect(bp).connect(g).connect(this.ctx.destination)
+      src.start(at)
+      src.stop(at + 0.14)
+    }
+  }
+
+  update(rpm, volume, throttle = 0.35) {
     if (!this.oscillators) return
+    const p = this.profile
     const time = this.ctx.currentTime
-    const fundamental = 20 + rpm / 55
-    this.oscillators[0].frequency.setTargetAtTime(fundamental,time,.085)
-    this.oscillators[1].frequency.setTargetAtTime(fundamental * 1.501,time,.085)
-    this.filter.frequency.setTargetAtTime(240 + rpm * .11,time,.12)
-    this.output.gain.setTargetAtTime(volume * .031,time,.06)
-    this.outside.gain.setTargetAtTime(volume * .23,time,.1)
-    if (volume === 0) this.roadGain?.gain.setTargetAtTime(0,time,.05)
+    const scaledRpm = Math.max(650, rpm * p.rpmScale)
+    const crankHz = scaledRpm / 60
+    const revFrac = Math.min(1, scaledRpm / 7500)
+    const load = 0.72 + 0.38 * throttle
+
+    this.oscillators.forEach((osc, i) => {
+      const [order, _, baseGain] = p.orders[i] || [1, 'sine', 0]
+      osc.frequency.setTargetAtTime(Math.max(18, crankHz * order), time, 0.045)
+      // High orders blossom under load and upper RPM.
+      const orderBoost = order >= 4 ? (0.65 + 0.65 * revFrac) * load : 0.9 + 0.2 * load
+      this.harmGains[i].gain.setTargetAtTime(baseGain * orderBoost, time, 0.06)
+    })
+
+    this.filter.frequency.setTargetAtTime(p.cutoffBase + revFrac * p.cutoffSpan * (0.7 + 0.35 * throttle), time, 0.07)
+    this.output.gain.setTargetAtTime(volume * p.gain * (0.78 + 0.32 * throttle), time, 0.05)
+
+    // Turbo boost & blow-off / exhaust overrun burble on throttle lift.
+    const targetBoost = p.turbo > 0 ? Math.max(0, (throttle - 0.12) * Math.min(1, rpm / 4200)) : 0
+    this.boost += (targetBoost - this.boost) * 0.12
+    if (this.turboOsc) {
+      this.turboOsc.frequency.setTargetAtTime(1400 + this.boost * (p.turboMaxHz - 1400), time, 0.08)
+      this.turboGain.gain.setTargetAtTime(volume * p.turbo * this.boost * 0.011, time, 0.06)
+    }
+    if (volume > 0 && this.prevThrottle > 0.55 && throttle < 0.15 && rpm > 3600) {
+      if (p.blowOff && this.boost > 0.35) this.triggerBurst('bov', volume)
+      else if (p.burble > 0.3) this.triggerBurst('pop', volume)
+    }
+    this.prevThrottle = throttle
+
+    this.outside.gain.setTargetAtTime(volume * .23, time, .1)
+    if (volume === 0) this.roadGain?.gain.setTargetAtTime(0, time, .05)
   }
 
   async loadImpacts(ctx, signal) {
@@ -120,6 +233,7 @@ export class MotorSound {
       sample = 0.5 * sample + 0.5 * (Math.random() * 2 - 1)
       data[i] = sample
     }
+    this.noiseBuffer = buffer
     this.tires = ctx.createBufferSource()
     this.tires.buffer = buffer
     this.tires.loop = true
@@ -207,9 +321,12 @@ export class MotorSound {
     this.forest?.stop()
     this.tires?.stop()
     this.scrapeSource?.stop()
+    this.turboOsc?.stop()
     this.buffers?.clear()
     this.oscillators?.forEach(oscillator => oscillator.stop())
     this.oscillators = null
+    this.turboOsc = null
+    this.noiseBuffer = null
     this.ctx?.close().catch(()=>{})
     this.ctx = null
   }

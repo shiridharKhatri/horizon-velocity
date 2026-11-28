@@ -10,7 +10,7 @@ export const handling = Object.freeze({
   wheelHalfWidth: 0.13,
   track: 1.64,
   wheelbase: 2.65,
-  frontWeight: 0.42, // static share of weight on the front axle (mid-engine)
+  frontWeight: 0.46, // balanced static weight keeps front bite at high speed
 
   // Suspension, per corner
   rest: 0.31, // spring length at full extension
@@ -18,16 +18,16 @@ export const handling = Object.freeze({
   spring: 44000, // N/m
   bump: 3600, // N·s/m damping while compressing
   rebound: 5200, // N·s/m damping while extending
-  antiRollFront: 19000, // N/m per metre of left/right compression difference
-  antiRollRear: 10500, // balanced bar keeps turn-in crisp without tail-happiness
+  antiRollFront: 14000, // N/m per metre of left/right compression difference
+  antiRollRear: 13500, // balanced bar keeps turn-in crisp without tail-happiness
 
   // Tyres (simplified Pacejka)
-  grip: 1.1, // peak friction coefficient on dry asphalt
-  rearGrip: 1.05, // slightly wider rear tyres
-  tyreB: 9.5, // stiffness: peak lateral force near 8° slip
-  tyreC: 1.75,
-  tyreE: 0.6,
-  loadSensitivity: 0.2, // grip lost per extra static load
+  grip: 1.52, // high-performance dry asphalt grip
+  rearGrip: 1.00, // neutral-balanced front/rear bite
+  tyreB: 7.5, // progressive stiffness through peak slip
+  tyreC: 1.25,
+  tyreE: -0.6,
+  loadSensitivity: 0.12, // grip lost per extra static load
   rollingResistance: 0.014,
 
   // Powertrain
@@ -48,14 +48,14 @@ export const handling = Object.freeze({
   handbrakeForce: 11000,
 
   // Steering
-  maxSteering: 0.56, // wheel angle at full lock (rad)
-  minSteering: 0.11, // full-input wheel angle at high speed, near the grip limit
-  steeringFalloff: 15, // m/s; lock = max / (1 + (v / falloff)^2)
-  steeringRate: 4.5, // rad/s the wheels can turn
+  maxSteering: 0.58, // wheel angle at full lock (rad)
+  minSteering: 0.11, // full-input wheel angle at high speed
+  steeringFalloff: 20, // m/s (~72 km/h); lock = max / (1 + (v / falloff)^2)
+  steeringRate: 5.5, // rad/s the wheels can turn
 
   // Aerodynamics
   dragArea: 0.82, // Cd·A in m²
-  liftArea: 0.55, // Cl·A in m² (downforce)
+  liftArea: 2.0, // Cl·A in m² (downforce)
 
   // Driver aids, 0 = off, 1 = full
   tractionAssist: 0.8,
@@ -63,8 +63,8 @@ export const handling = Object.freeze({
 })
 
 export const drivingModes = Object.freeze({
-  Casual: { power: 0.8, steering: 0.96, traction: 1.2, stability: 1.5 },
-  Sport: { power: 1, steering: 1, traction: 1, stability: 1 },
+  Casual: { power: 0.85, steering: 1, traction: 1.1, stability: 0.85 },
+  Sport: { power: 1, steering: 1, traction: 1, stability: 0.8 },
   Simulation: { power: 1, steering: 1, traction: 0.18, stability: 0.15 }
 })
 

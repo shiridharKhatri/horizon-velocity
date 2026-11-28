@@ -15,6 +15,7 @@ import { defaults, presets, readSave, save } from "./state";
 import { circuit, difficulties } from "./config/race";
 import { handling } from "./config/handling";
 import { regions, regionById } from "./config/regions";
+import { cars, carById } from "./config/cars";
 import "./style.css";
 
 // Main menu entries: [id, label, detail].
@@ -240,11 +241,29 @@ function App() {
     pending = useRef(),
     latest = useRef({}),
     drag = useRef(null),
+    lockOut = useRef(0),
     alive = useRef(true);
   latest.current = { screen, prefs, back };
   const change = (o) => P((s) => ({ ...s, ...o }));
+  function lockCursor() {
+    try {
+      Promise.resolve(host.current?.requestPointerLock?.()).catch(() => {});
+    } catch {}
+  }
+  function unlockCursor() {
+    try {
+      if (document.pointerLockElement) document.exitPointerLock?.();
+    } catch {}
+  }
   function go(s) {
-    if (s === "drive") document.activeElement?.blur?.();
+    drag.current = null;
+    latest.current = { ...latest.current, screen: s };
+    if (s === "drive") {
+      document.activeElement?.blur?.();
+      lockCursor();
+    } else {
+      unlockCursor();
+    }
     S(s);
     game.current?.mode(
       s === "drive"
@@ -304,8 +323,10 @@ function App() {
             "credits",
             "race",
           ].includes(s)
-        )
+        ) {
+          if (s === "pause" && performance.now() - lockOut.current < 250) return;
           close();
+        }
       }
       if (data === "map" && ["drive", "map"].includes(s))
         go(s === "map" ? "drive" : "map");
@@ -338,6 +359,7 @@ function App() {
         game.current = await pending.current;
         B(true);
       }
+      await game.current.whenCarReady?.();
       if (destination === "drive") await game.current.start(race);
       go(destination);
     } catch (e) {
@@ -368,10 +390,18 @@ function App() {
     const blur = () => {
       if (latest.current.screen === "drive") go("pause");
     };
+    const lockChange = () => {
+      if (!document.pointerLockElement && latest.current.screen === "drive") {
+        lockOut.current = performance.now();
+        go("pause");
+      }
+    };
     window.addEventListener("blur", blur);
+    document.addEventListener("pointerlockchange", lockChange);
     return () => {
       alive.current = false;
       window.removeEventListener("blur", blur);
+      document.removeEventListener("pointerlockchange", lockChange);
       if (pending.current)
         pending.current.then((g) => g.dispose()).catch(() => {});
     };
@@ -396,20 +426,39 @@ function App() {
   return (
     <main>
       <div
-        className="scene"
+        className={screen === "drive" ? "scene driving" : "scene"}
         ref={host}
         style={{ visibility: gameView ? "visible" : "hidden" }}
         onPointerDown={(e) => {
-          drag.current = e.clientX;
-          e.target.setPointerCapture(e.pointerId);
-        }}
-        onPointerMove={(e) => {
-          if (drag.current !== null) {
-            game.current?.orbit(e.clientX - drag.current, 0);
-            drag.current = e.clientX;
+          drag.current = { x: e.clientX, y: e.clientY, down: true };
+          if (screen === "drive") {
+            if (e.button === 0 && !document.pointerLockElement) lockCursor();
+          } else {
+            e.target.setPointerCapture?.(e.pointerId);
           }
         }}
-        onPointerUp={() => (drag.current = null)}
+        onPointerMove={(e) => {
+          if (screen === "drive") {
+            const locked = document.pointerLockElement === host.current;
+            const dx = locked ? e.movementX : drag.current ? e.clientX - drag.current.x : 0;
+            const dy = locked ? e.movementY : drag.current ? e.clientY - drag.current.y : 0;
+            drag.current = { x: e.clientX, y: e.clientY, down: Boolean(e.buttons) };
+            if ((dx || dy) && (locked || Math.hypot(dx, dy) < 250)) game.current?.look(dx, dy);
+            return;
+          }
+          if (drag.current?.down) {
+            game.current?.orbit(e.clientX - drag.current.x, 0);
+            drag.current.x = e.clientX;
+            drag.current.y = e.clientY;
+          }
+        }}
+        onPointerUp={() => {
+          if (drag.current) drag.current.down = false;
+        }}
+        onPointerLeave={() => {
+          if (screen === "drive") drag.current = null;
+        }}
+        onPointerCancel={() => (drag.current = null)}
         onWheel={(e) => game.current?.orbit(0, e.deltaY)}
       />
       {screen === "menu" && (
@@ -618,7 +667,15 @@ function App() {
             {screen === "garage" && (
               <>
                 <small>GARAGE</small>
-                <h2>{game.current?.name}</h2>
+                <h2>{carById(prefs.car).name}</h2>
+                <label>
+                  Vehicle
+                  <select value={prefs.car} onChange={(e) => change({ car: e.target.value })}>
+                    {cars.map((c) => (
+                      <option key={c.id} value={c.id}>{c.name}</option>
+                    ))}
+                  </select>
+                </label>
                 <label>
                   Body paint
                   <input
@@ -816,9 +873,10 @@ function App() {
                   generated menu artwork and synthesized engine audio.
                 </p>
                 <p>
-                  Ferrari 458 Italia by vicent091036, adapted for wheel
-                  animation and paint. Licensed under CC BY 4.0. Environment
-                  textures and HDRI from Poly Haven.{" "}
+                  Ferrari 458 Italia by vicent091036 (CC BY 4.0) · BMW M3 G80
+                  by Nieve5677 (CC BY 4.0) · 2009 Bugatti Veyron 16.4 by
+                  OUTPISTON (CC BY-NC-SA 4.0) · Aston Martin DB10 by vecarz (CC
+                  BY-NC 4.0). Environment textures and HDRI from Poly Haven.{" "}
                   <a
                     href="https://creativecommons.org/licenses/by/4.0/"
                     target="_blank"

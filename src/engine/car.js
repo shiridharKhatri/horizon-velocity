@@ -6,6 +6,73 @@ import { handling } from '../config/handling.js';
 import { cars } from '../config/cars.js';
 
 const axleHeight = -0.2224;
+const wheelSlots = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'];
+const asList = v => (Array.isArray(v) ? v : v ? [v] : []);
+
+function splitGeometryByX(geometry, matrixWorld) {
+  const pos = geometry.attributes.position;
+  const index = geometry.index;
+  const count = index?.count ?? pos.count;
+  const sides = [[], []];
+  const a = new T.Vector3(), b = new T.Vector3(), c = new T.Vector3();
+  for (let i = 0; i < count; i += 3) {
+    const i0 = index ? index.getX(i) : i;
+    const i1 = index ? index.getX(i + 1) : i + 1;
+    const i2 = index ? index.getX(i + 2) : i + 2;
+    a.fromBufferAttribute(pos, i0).applyMatrix4(matrixWorld);
+    b.fromBufferAttribute(pos, i1).applyMatrix4(matrixWorld);
+    c.fromBufferAttribute(pos, i2).applyMatrix4(matrixWorld);
+    const list = (a.x + b.x + c.x) >= 0 ? sides[0] : sides[1];
+    list.push(i0, i1, i2);
+  }
+  return sides.map(tris => {
+    const out = new T.BufferGeometry();
+    const remap = new Map(), order = [], indices = [];
+    for (const oldIdx of tris) {
+      let nextIdx = remap.get(oldIdx);
+      if (nextIdx === undefined) {
+        nextIdx = order.length;
+        remap.set(oldIdx, nextIdx);
+        order.push(oldIdx);
+      }
+      indices.push(nextIdx);
+    }
+    for (const [key, attr] of Object.entries(geometry.attributes)) {
+      const size = attr.itemSize;
+      const arr = new attr.array.constructor(order.length * size);
+      for (let i = 0; i < order.length; i++) {
+        const src = order[i] * size;
+        for (let k = 0; k < size; k++) arr[i * size + k] = attr.array[src + k];
+      }
+      out.setAttribute(key, new T.BufferAttribute(arr, size, attr.normalized));
+    }
+    out.setIndex(indices);
+    out.computeBoundingSphere();
+    return out;
+  });
+}
+
+function splitAxleMeshes(model, splitAxles, geometries) {
+  for (const { source, names } of splitAxles || []) {
+    const mesh = model.getObjectByName(source);
+    if (!mesh?.isMesh || !mesh.parent) continue;
+    const splitGeos = splitGeometryByX(mesh.geometry, mesh.matrixWorld);
+    names.forEach((name, idx) => {
+      const geo = splitGeos[idx];
+      if (!geo) return;
+      geometries.add(geo);
+      const half = new T.Mesh(geo, mesh.material);
+      half.name = name;
+      half.position.copy(mesh.position);
+      half.quaternion.copy(mesh.quaternion);
+      half.scale.copy(mesh.scale);
+      half.castShadow = mesh.castShadow;
+      half.receiveShadow = mesh.receiveShadow;
+      mesh.parent.add(half);
+    });
+    mesh.removeFromParent();
+  }
+}
 const materials = () => ({
   paint: new T.MeshPhysicalMaterial({ color: 0x9e2215, roughness: 0.28, metalness: 0.58, clearcoat: 1, clearcoatRoughness: 0.09 }),
   glass: new T.MeshPhysicalMaterial({ color: 0xb1c2c4, metalness: 0.04, roughness: 0.08, transparent: true, opacity: 0.29, depthWrite: false }),
@@ -95,6 +162,7 @@ export async function makeCar(config = cars[0], onProgress) {
   const preset = materials();
   const geometries = new Set(), owned = new Set(Object.values(preset)), textures = new Set();
   let model, fallback = false, asset = null;
+  const spec = { ...handling, ...config.handling };
   try {
     asset = await acquire(config.model, onProgress);
     model = asset.model;
@@ -110,9 +178,28 @@ export async function makeCar(config = cars[0], onProgress) {
     const assign = (name, material) => model.getObjectByName(name || '')?.traverse(o => {
       if (o.isMesh) o.material = material;
     });
-    assign(config.paintMesh, preset.paint);
-    assign(config.headlightMesh, preset.front);
-    assign(config.brakeMesh, preset.rear);
+    for (const name of asList(config.paintMesh)) assign(name, preset.paint);
+    for (const name of asList(config.headlightMesh)) assign(name, preset.front);
+    for (const name of asList(config.brakeMesh)) assign(name, preset.rear);
+    for (const name of asList(config.glassMesh)) assign(name, preset.glass);
+    const paintMats = new Set(asList(config.paintMaterial));
+    const frontMats = new Set(asList(config.headlightMaterial));
+    const rearMats = new Set(asList(config.brakeMaterial));
+    const glassMats = new Set(asList(config.glassMaterial));
+    if (paintMats.size || frontMats.size || rearMats.size || glassMats.size) {
+      model.traverse(o => {
+        if (!o.isMesh || !o.material) return;
+        const swap = m => {
+          const mn = m?.name;
+          if (paintMats.has(mn)) return preset.paint;
+          if (frontMats.has(mn)) return preset.front;
+          if (rearMats.has(mn)) return preset.rear;
+          if (glassMats.has(mn)) return preset.glass;
+          return m;
+        };
+        o.material = Array.isArray(o.material) ? o.material.map(swap) : swap(o.material);
+      });
+    }
     if (config.id === 'ferrari-458') {
       assign('glass', preset.glass);
       for (const s of ['fl','fr','rl','rr']) assign('rim_'+s, preset.rim);
@@ -127,31 +214,39 @@ export async function makeCar(config = cars[0], onProgress) {
   }
   root.add(model);
   root.updateMatrixWorld(true);
-  const wheelNames = fallback ? cars[0].wheels : config.wheels || [];
-  const axles = wheelNames.map(name => model.getObjectByName(name));
-  if (axles.length === 4 && axles.every(Boolean)) {
+  if (!fallback && config.splitAxles?.length) {
+    splitAxleMeshes(model, config.splitAxles, geometries);
+    root.updateMatrixWorld(true);
+  }
+  const wheelGroups = (fallback ? cars[0].wheels : config.wheels || [])
+    .map(entry => asList(entry).map(name => model.getObjectByName(name)).filter(Boolean));
+  const cornerBox = parts => {
+    const box = new T.Box3();
+    for (const part of parts) box.union(new T.Box3().setFromObject(part, true));
+    return box;
+  };
+  if (wheelGroups.length === 4 && wheelGroups.every(g => g.length > 0)) {
     const axleCenter = new T.Vector3();
-    for (const axle of axles) axleCenter.add(axle.getWorldPosition(new T.Vector3()));
+    for (const group of wheelGroups) axleCenter.add(cornerBox(group).getCenter(new T.Vector3()));
     axleCenter.multiplyScalar(0.25);
     model.position.x -= axleCenter.x;
     model.position.z -= axleCenter.z;
     model.position.y += axleHeight - axleCenter.y;
     root.updateMatrixWorld(true);
   }
-  const mapped = wheelNames.map((name, index) => {
-    const wheel = model.getObjectByName(name);
-    if (!wheel) return null;
+  const mapped = wheelGroups.map((parts, index) => {
+    if (!parts.length) return null;
     const pivot = new T.Group();
     const spin = new T.Group();
-    const box = new T.Box3().setFromObject(wheel, true);
+    const box = cornerBox(parts);
     box.getCenter(pivot.position);
-    pivot.name = 'suspension_' + name;
+    pivot.name = 'suspension_' + wheelSlots[index];
     const artistRadius = (box.max.y - box.min.y) * 0.5;
     root.add(pivot);
     pivot.add(spin);
-    spin.attach(wheel);
-    if (artistRadius > 0) spin.scale.set(1, handling.wheelRadius / artistRadius, handling.wheelRadius / artistRadius);
-    pivot.position.set((index % 2 ? -1 : 1) * handling.track / 2, axleHeight, (index < 2 ? 1 : -1) * handling.wheelbase / 2);
+    for (const part of parts) spin.attach(part);
+    if (artistRadius > 0) spin.scale.set(1, spec.wheelRadius / artistRadius, spec.wheelRadius / artistRadius);
+    pivot.position.set((index % 2 ? -1 : 1) * spec.track / 2, axleHeight, (index < 2 ? 1 : -1) * spec.wheelbase / 2);
     return { pivot, spin };
   });
   const steeringWheel = config.steeringWheel && model.getObjectByName(config.steeringWheel);
@@ -165,7 +260,7 @@ export async function makeCar(config = cars[0], onProgress) {
   root.add(lamp,target);
   const bodywork = [], glazing = [], lenses = [];
   model.traverse(o => {
-    if (!o.isMesh) return;
+    if (!o.isMesh || Array.isArray(o.material)) return;
     if (o.material === preset.paint || /plastic_gray|^trim$/.test(o.name)) bodywork.push(o);
     if (o.material === preset.glass) glazing.push(o);
     if (o.material === preset.front || o.material === preset.rear) lenses.push(o);

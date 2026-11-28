@@ -5,6 +5,7 @@ import { Input } from "./input.js";
 import { makeWorld } from "./world.js";
 import { makeGeoWorld } from "./geoworld.js";
 import { regionById } from "../config/regions.js";
+import { carById } from "../config/cars.js";
 import { makeCar } from "./car.js";
 import { atmosphere } from "./atmosphere.js";
 import { MotorSound } from "./audio.js";
@@ -51,6 +52,7 @@ export async function createGame(host, settings, emit) {
     playerS = 0,
     orbit = 0.9,
     zoom = 6,
+    driveZoom = 0,
     clock = 0,
     disposed = false,
     frame_ = null,
@@ -83,18 +85,22 @@ export async function createGame(host, settings, emit) {
     renderer.dispose();
   }
   try {
+    let vehicle = carById(settings.car);
+    let switchingCar = Promise.resolve();
+    let carToken = null;
     await renderer.init();
     renderer.toneMapping = T.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 0.92;
     host.appendChild(renderer.domElement);
-    physics = await createPhysics();
+    physics = await createPhysics({ handling: vehicle.handling });
     world = geo
       ? await makeGeoWorld(scene, physics, region)
       : await makeWorld(scene, physics);
     // Put the car where the region starts (the mapped road for real regions).
     const home = () =>
       world.spawn ? physics.reset(world.spawn) : physics.reset();
-    car = await makeCar();
+    car = await makeCar(vehicle);
+    audio.setProfile(vehicle.sound);
     scene.add(car.root);
     const light = new T.DirectionalLight(0xffe4c5, 3.4);
     light.shadow.camera.near = 1;
@@ -176,7 +182,31 @@ export async function createGame(host, settings, emit) {
       world.setShadowRange?.(frame_.shadowRange);
       world.setQuality?.(s.preset);
       world.setReflectionCamera?.(camera);
+      if (s.car && carById(s.car).id !== vehicle.id) switchCar(s.car);
       car.paint(s.paint, s.finish);
+    }
+    function switchCar(id) {
+      const nextSpec = carById(id);
+      if (nextSpec.id === vehicle.id && !carToken) return switchingCar;
+      const token = Symbol();
+      carToken = token;
+      switchingCar = makeCar(nextSpec).then((next) => {
+        if (disposed || carToken !== token) {
+          next.dispose();
+          return;
+        }
+        carToken = null;
+        scene.remove(car.root);
+        car.dispose();
+        car = next;
+        vehicle = nextSpec;
+        physics.setWheelLayout?.(nextSpec.handling?.track, nextSpec.handling?.wheelbase);
+        scene.add(car.root);
+        audio.setProfile(nextSpec.sound);
+        car.paint(settings.paint, settings.finish);
+        car.lights(lit);
+      });
+      return switchingCar;
     }
     observer = new ResizeObserver(resize);
     observer.observe(host);
@@ -279,8 +309,14 @@ export async function createGame(host, settings, emit) {
             physics.step(1 / 60, control, grip);
             if (inspection) physicsMs = performance.now() - startStep;
             crashes();
-            if (world.underwater?.(physics.pose(1).position)) {
-              const at = world.nearestRoad(physics.pose(1).position);
+            const posNow = physics.pose(1).position;
+            const terrainY = world.heightAt?.(posNow.x, posNow.z);
+            if (
+              world.underwater?.(posNow) ||
+              world.outOfBounds?.(posNow) ||
+              (Number.isFinite(terrainY) && posNow.y < terrainY - 8)
+            ) {
+              const at = world.nearestRoad(posNow);
               if (at) { physics.reset(at); rig.cut(); }
             }
             acc -= 1 / 60;
@@ -346,7 +382,7 @@ export async function createGame(host, settings, emit) {
           zoom: mode === "showcase" ? 8.6 : zoom,
           groundAt: world.heightAt,
           clip: cameraClip,
-          cameraDistance: settings.cameraDistance,
+          cameraDistance: Math.max(3.5, Math.min(12, settings.cameraDistance + driveZoom)),
           cameraHeight: settings.cameraHeight,
           cameraSensitivity: settings.cameraSensitivity,
           reducedMotion: settings.reducedMotion,
@@ -376,6 +412,7 @@ export async function createGame(host, settings, emit) {
         audio.update(
           pose.rpm,
           mode === "drive" && !settings.muted ? settings.volume : 0,
+          control.throttle,
         );
         audio.scrape(
           mode === "drive" ? pose.scrape : null,
@@ -443,7 +480,9 @@ export async function createGame(host, settings, emit) {
       lakes: world.lakes,
       region: region.id,
       toGeo: world.toGeo,
-      name: car.name,
+      get car() { return vehicle.id; },
+      get name() { return car.name; },
+      whenCarReady: () => switchingCar,
       configure,
       dispose,
       action,
@@ -501,9 +540,14 @@ export async function createGame(host, settings, emit) {
         }
         this.mode("drive");
       },
+      look(dx, dy) {
+        if (mode === "drive") rig.look(dx, dy, settings.cameraSensitivity);
+        else orbit += dx * 0.012;
+      },
       orbit(dx, dy) {
         orbit += dx * 0.012;
-        zoom = Math.max(3, Math.min(12, zoom + dy * 0.012));
+        if (mode === "drive") driveZoom = Math.max(-1.8, Math.min(4.2, driveZoom + dy * 0.005));
+        else zoom = Math.max(3, Math.min(12, zoom + dy * 0.012));
       },
       capture() {
         frame_.render();
