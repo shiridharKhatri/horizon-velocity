@@ -193,9 +193,9 @@ export async function createPhysics(options = {}) {
 
     const throttleIn = input.throttle > 0.01 ? input.throttle : 0
     const brakeIn = input.brake > 0.01 ? input.brake : 0
-    // Brake held near standstill selects reverse; throttle selects drive again.
-    if (!reverse && brakeIn > 0.05 && forwardSpeed < 0.6 && throttleIn < 0.05) reverse = true
-    else if (reverse && throttleIn > 0.05 && forwardSpeed > -0.6) reverse = false
+    // Brake held at standstill selects reverse; throttle exits reverse even during slight rollback.
+    if (!reverse && brakeIn > 0.05 && forwardSpeed < 0.25 && throttleIn < 0.05) reverse = true
+    else if (reverse && (forwardSpeed > 0.5 || (throttleIn > 0.05 && forwardSpeed > -1.5))) reverse = false
     const pedal = (reverse ? brakeIn : throttleIn) * mode.power
     const service = reverse ? throttleIn : brakeIn
 
@@ -324,13 +324,13 @@ export async function createPhysics(options = {}) {
       // Longitudinal: drive, service brake, handbrake, rolling resistance.
       let fx = w.driven ? driveForce * tractionScale / drivenCount : 0
       // Auto hold: with no pedal near standstill the car stays parked, also on slopes.
-      const hold = pedal === 0 && service === 0 && speed < 1.2 ? 0.35 : 0
+      const hold = pedal === 0 && service === 0 && speed < 0.35 ? 0.35 : 0
       let brake = Math.max(service, hold) * cfg.brakeForce * (w.front ? cfg.brakeBias : 1 - cfg.brakeBias) / 2
       const handbrake = input.handbrake && !w.front
       if (handbrake) brake += cfg.handbrakeForce / 2
       // Brakes oppose rolling. Near standstill the force is limited to what stops the
       // wheel's share of mass this step, so the car comes to rest without jitter.
-      fx -= clamp(vLong * w.static / G / dt * 0.5, -brake, brake)
+      fx -= clamp(vLong * w.static / G / dt * 0.9, -brake, brake)
       fx -= cfg.rollingResistance * load * clamp(vLong, -1, 1)
 
       // Friction ellipse: drive/brake and cornering share one grip budget.

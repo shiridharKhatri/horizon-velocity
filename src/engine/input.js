@@ -20,10 +20,15 @@ export class Input {
     this.controller = new AbortController()
     const options = {signal: this.controller.signal}
     target?.addEventListener('keydown', event => {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.target?.closest?.('input,select,textarea,[contenteditable=true]')) return
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        // Modifiers can swallow subsequent keyup events on macOS/browsers; drop held keys so none jam.
+        this.down.clear()
+        return
+      }
+      if (event.target?.closest?.('input,select,textarea,[contenteditable=true]')) return
       const name = Object.keys(this.bindings).find(key => this.bindings[key].includes(event.code))
       if (!name) return
-      if (event.code === 'Space' && event.target?.closest?.('button')) return
+      if (event.code === 'Space' && event.target?.closest?.('.overlay button')) return
       event.preventDefault()
       this.device = 'Keyboard'
       this.down.add(event.code)
@@ -34,17 +39,21 @@ export class Input {
     target?.document?.addEventListener('visibilitychange', () => this.clear(), options)
   }
   configure(settings) {
-    this.bindings = { ...defaultBindings, ...settings.bindings }
+    const next = { ...defaultBindings, ...settings.bindings }
+    const bindingsChanged = this.bindings && JSON.stringify(next) !== JSON.stringify(this.bindings)
+    this.bindings = next
     this.sensitivity = settings.steeringSensitivity ?? 1
     this.controllerSensitivity = settings.controllerSensitivity ?? 1
     this.smoothing = settings.smoothing ?? 0.5
-    this.clear()
+    if (!this.bindings || bindingsChanged || !Object.keys(this.state).length) this.clear()
   }
   clear() {
     this.down.clear()
     Object.assign(this.state, {throttle: 0, brake: 0, steer: 0, handbrake: false})
   }
   sample(dt) {
+    if (this.target?.document?.hidden) { this.clear(); return this.state }
+    const stepDt = Math.max(0, dt)
     const key = name => Number(this.bindings[name].some(code => this.down.has(code)))
     const pads = this.target?.navigator?.getGamepads?.()
     const pad = pads && Array.from(pads).find(p => p?.connected && p.mapping === 'standard')
@@ -52,13 +61,16 @@ export class Input {
     const gas = pad?.buttons[7]?.value || 0
     const brake = pad?.buttons[6]?.value || 0
     if (gas || brake || axis) this.device = 'Gamepad'
-    const blend = 1 - Math.exp(-Math.max(0,dt) * 15)
-    const steerBlend = 1 - Math.exp(-Math.max(0, dt) * (24 - 18 * this.smoothing))
-    const steer = axis ? -axis * this.controllerSensitivity : (key('left') - key('right')) * this.sensitivity
+    const rate = rate => 1 - Math.exp(-stepDt * rate)
     const s = this.state
-    s.steer += (Math.max(-1, Math.min(1, steer)) - s.steer) * steerBlend
-    s.throttle += (Math.max(gas,key('throttle')) - s.throttle) * blend
-    s.brake += (Math.max(brake,key('brake')) - s.brake) * blend
+    const targetThrottle = Math.max(gas, key('throttle'))
+    const targetBrake = Math.max(brake, key('brake'))
+    const targetSteer = Math.max(-1, Math.min(1, axis ? -axis * this.controllerSensitivity : (key('left') - key('right')) * this.sensitivity))
+    const returning = targetSteer === 0 || targetSteer * s.steer < 0
+    const steerBlend = rate((returning ? 36 : 28) - 16 * this.smoothing)
+    s.steer += (targetSteer - s.steer) * steerBlend
+    s.throttle += (targetThrottle - s.throttle) * rate(targetThrottle < s.throttle ? 50 : 22)
+    s.brake += (targetBrake - s.brake) * rate(targetBrake < s.brake ? 50 : 32)
     s.handbrake = Boolean(key('handbrake') || pad?.buttons[0]?.pressed)
     return s
   }

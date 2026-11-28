@@ -244,6 +244,7 @@ function App() {
   latest.current = { screen, prefs, back };
   const change = (o) => P((s) => ({ ...s, ...o }));
   function go(s) {
+    if (s === "drive") document.activeElement?.blur?.();
     S(s);
     game.current?.mode(
       s === "drive"

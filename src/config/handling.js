@@ -43,15 +43,15 @@ export const handling = Object.freeze({
   shiftTime: 0.16,
 
   // Brakes
-  brakeForce: 17500, // total N at full pedal, before tyre limits
-  brakeBias: 0.62, // share on the front axle
-  handbrakeForce: 9000,
+  brakeForce: 23500, // total N at full pedal, before tyre limits
+  brakeBias: 0.66, // share on the front axle
+  handbrakeForce: 11000,
 
   // Steering
   maxSteering: 0.56, // wheel angle at full lock (rad)
-  minSteering: 0.085, // full-input wheel angle at high speed, near the grip limit
-  steeringFalloff: 12, // m/s; lock = max / (1 + (v / falloff)^2)
-  steeringRate: 2.4, // rad/s the wheels can turn
+  minSteering: 0.1, // full-input wheel angle at high speed, near the grip limit
+  steeringFalloff: 14, // m/s; lock = max / (1 + (v / falloff)^2)
+  steeringRate: 4.2, // rad/s the wheels can turn
 
   // Aerodynamics
   dragArea: 0.82, // Cd·A in m²

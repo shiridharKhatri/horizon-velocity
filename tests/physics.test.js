@@ -41,6 +41,10 @@ describe('road car', () => {
     sim.reset()
     expect(sim.pose(0).position.z).toBe(0)
     expect(sim.pose(1).speed).toBe(0)
+    // Pressing throttle during slow reverse immediately shifts back to forward without jamming.
+    advance(90, { brake: 1 })
+    expect(sim.pose().gear).toBe('R')
+    expect(advance(30, { throttle: 1 }).gear).toBe(1)
   })
   it('stops against a thin fixed barrier', async () => {
     await track()

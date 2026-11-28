@@ -39,5 +39,19 @@ it('handles simultaneous keys, cancels opposite steering and recentres after rel
   input.configure({ steeringSensitivity: 0.5 })
   ev('keydown', 'KeyD')
   expect(run(0.5).steer).toBeCloseTo(-0.5, 2) // sensitivity scales full lock
+  ev('keyup', 'KeyD')
+  // Brakes engage crisply and release quickly without dragging into throttle.
+  ev('keydown', 'KeyS')
+  expect(input.sample(1 / 60).brake).toBeGreaterThan(0.35)
+  run(0.2)
+  ev('keyup', 'KeyS')
+  expect(run(0.08).brake).toBeLessThan(0.05)
+  // Modifier key clears held keys so swallowed keyup cannot jam controls; non-binding configure preserves held keys.
+  ev('keydown', 'KeyW')
+  run(0.1)
+  input.configure({ steeringSensitivity: 1 })
+  expect(input.down.has('KeyW')).toBe(true)
+  target.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyC', metaKey: true }))
+  expect(input.down.has('KeyW')).toBe(false)
   input.dispose()
 })
