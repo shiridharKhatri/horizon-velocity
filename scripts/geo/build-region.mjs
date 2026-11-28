@@ -1,0 +1,349 @@
+// Build a streamed, game-ready region from OpenStreetMap + a DEM.
+// Usage: node scripts/geo/build-region.mjs pokhara
+// Output: public/regions/<id>/manifest.json, chunks/<cx>_<cz>.json, distant.bin
+import { readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
+import { regionById } from '../../src/config/regions.js'
+import { createProjection, metresPerDegree } from '../../src/geo/projection.js'
+import { readOsm } from './osm.mjs'
+import { readDem } from './dem.mjs'
+
+const region = regionById(process.argv[2] || 'pokhara')
+if (region.kind !== 'geo') throw new Error(`${region.id} is not a geographic region`)
+const proj = createProjection(region.origin)
+const half = region.size / 2, res = region.resolution
+const N = region.size / res + 1 // samples per side (shared edges)
+const per = region.chunk / res + 1
+const chunksPerSide = region.size / region.chunk
+const out = `public/regions/${region.id}`
+const t0 = Date.now()
+const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a)
+
+// --- helpers -------------------------------------------------------------------------
+const smooth = (e0, e1, x) => { const t = Math.min(1, Math.max(0, (x - e0) / (e1 - e0))); return t * t * (3 - 2 * t) }
+const hash = s => { let h = 2166136261; for (const c of s) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return (h >>> 0) / 4294967296 }
+function inRing(x, z, ring) { // ring: flat [x, z, ...]
+  let inside = false
+  for (let i = 0, j = ring.length - 2; i < ring.length; j = i, i += 2) {
+    const xi = ring[i], zi = ring[i + 1], xj = ring[j], zj = ring[j + 1]
+    if ((zi > z) !== (zj > z) && x < (xj - xi) * (z - zi) / (zj - zi) + xi) inside = !inside
+  }
+  return inside
+}
+const inPolygon = (x, z, rings) => inRing(x, z, rings[0]) && !rings.slice(1).some(r => inRing(x, z, r))
+function bounds(flat) {
+  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity
+  for (let i = 0; i < flat.length; i += 2) { x0 = Math.min(x0, flat[i]); x1 = Math.max(x1, flat[i]); z0 = Math.min(z0, flat[i + 1]); z1 = Math.max(z1, flat[i + 1]) }
+  return { x0, z0, x1, z1 }
+}
+const project = pts => pts.flatMap(([lat, lon]) => { const p = proj.toLocal(lat, lon); return [p.x, p.z] })
+function densify(flat, step) {
+  const outPts = [flat[0], flat[1]]
+  for (let i = 2; i < flat.length; i += 2) {
+    const ax = flat[i - 2], az = flat[i - 1], bx = flat[i], bz = flat[i + 1]
+    const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / step))
+    for (let k = 1; k <= n; k++) outPts.push(ax + (bx - ax) * k / n, az + (bz - az) * k / n)
+  }
+  return outPts
+}
+function ringArea(r) { let a = 0; for (let i = 0, j = r.length - 2; i < r.length; j = i, i += 2) a += (r[j] + r[i]) * (r[j + 1] - r[i + 1]); return Math.abs(a / 2) }
+const gx = x => (x + half) / res, gz = z => (z + half) / res
+const inside = (x, z, m = 0) => x >= -half - m && x <= half + m && z >= -half - m && z <= half + m
+
+// --- inputs --------------------------------------------------------------------------
+const features = readOsm(JSON.parse(readFileSync(region.osm, 'utf8')))
+log(`OSM features: ${features.length}`)
+const corner = [proj.toGeo(-half - 400, half + 400), proj.toGeo(half + 400, -half - 400)]
+const dem = await readDem(region.dem.source, { south: corner[0].lat, north: corner[1].lat, west: corner[0].lon, east: corner[1].lon }, 0)
+log(`DEM window ${dem.width}×${dem.height} at ${(dem.dLat * metresPerDegree(region.origin.lat).lat).toFixed(1)} m`)
+
+// --- terrain grid --------------------------------------------------------------------
+const height = new Float32Array(N * N), mask = new Uint8Array(N * N)
+// mask: 0 open ground, 1 road, 2 building, 3 water, 4 field, 5 forest, 6 scrub
+const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6 }
+for (let j = 0; j < N; j++) for (let i = 0; i < N; i++) {
+  const g = proj.toGeo(-half + i * res, -half + j * res)
+  height[j * N + i] = dem.sample(g.lat, g.lon)
+}
+const raw = height.slice()
+const sampleGrid = (grid, x, z) => {
+  const fx = Math.min(N - 1.001, Math.max(0, gx(x))), fz = Math.min(N - 1.001, Math.max(0, gz(z)))
+  const i = Math.floor(fx), j = Math.floor(fz), tx = fx - i, tz = fz - j
+  const a = grid[j * N + i], b = grid[j * N + i + 1], c = grid[(j + 1) * N + i], d = grid[(j + 1) * N + i + 1]
+  return a + (b - a) * tx + (c - a) * tz + (a - b - c + d) * tx * tz
+}
+function eachCell(rings, fn) { // calls fn(index) for grid points inside the polygon
+  const b = bounds(rings[0])
+  for (let j = Math.max(0, Math.floor(gz(b.z0))); j <= Math.min(N - 1, Math.ceil(gz(b.z1))); j++)
+    for (let i = Math.max(0, Math.floor(gx(b.x0))); i <= Math.min(N - 1, Math.ceil(gx(b.x1))); i++)
+      if (inPolygon(-half + i * res, -half + j * res, rings)) fn(j * N + i, i, j)
+}
+const polys = kind => features.filter(f => f.kind === kind && f.rings).map(f => ({ ...f, flat: f.rings.map(project) }))
+
+// Land cover first (later layers win the mask).
+for (const kind of ['scrub', 'forest', 'field']) for (const f of polys(kind)) eachCell(f.flat, k => { mask[k] = MASK[kind] })
+
+// Terraces: farmland on a slope is stepped into 2.2 m benches (procedural approximation of
+// the hillside terracing typical around Pokhara; OSM does not map individual terraces).
+let terraced = 0
+for (const f of polys('field')) eachCell(f.flat, (k, i, j) => {
+  if (i < 1 || j < 1 || i > N - 2 || j > N - 2) return
+  const slope = Math.hypot(raw[k + 1] - raw[k - 1], raw[k + N] - raw[k - N]) / (2 * res)
+  if (slope < 0.07) return
+  const step = 2.2, h = raw[k], base = Math.floor(h / step) * step
+  height[k] = base + step * smooth(0.72, 1, (h - base) / step)
+  terraced++
+})
+
+// Lakes: water level is the median DEM height inside the outline; the bed is lowered
+// 3 m so the shore shelves into the water and a car that drives in sinks.
+const lakes = []
+for (const f of polys('water')) {
+  const samples = []
+  eachCell(f.flat, k => samples.push(raw[k]))
+  const level = samples.length ? samples.sort((a, b) => a - b)[samples.length >> 1] : null
+  if (level === null) continue
+  eachCell(f.flat, k => { height[k] = Math.min(height[k], level - 3); mask[k] = MASK.water })
+  lakes.push({ name: f.tags['name:en'] || f.tags.name || 'lake', level: +level.toFixed(2), rings: f.flat.map(r => r.map(v => +v.toFixed(2))), id: f.id })
+}
+
+// Roads: densify, smooth the height profile along the road, then flatten the terrain
+// under the carriageway and blend it into the verge.
+const WIDTH = { primary: 9, primary_link: 7, secondary: 8, secondary_link: 6.5, tertiary: 7, tertiary_link: 6, trunk: 10,
+  unclassified: 5.5, residential: 5, living_street: 4.5, service: 3.8, track: 3.2, road: 5 }
+const PAVED = new Set(['asphalt', 'paved', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'sett', 'chipseal'])
+const LOOSE = new Set(['dirt', 'unpaved', 'gravel', 'fine_gravel', 'ground', 'compacted', 'earth', 'mud', 'sand', 'pebblestone'])
+function surfaceOf(tags) {
+  const s = tags.surface
+  if (s && s.startsWith('concrete')) return 'concrete'
+  if (PAVED.has(s)) return 'asphalt'
+  if (LOOSE.has(s)) return 'gravel'
+  if (tags.highway === 'track') return 'gravel'
+  return 'asphalt' // untagged: assumed paved (documented approximation)
+}
+const roads = features.filter(f => f.kind === 'road').map(f => {
+  const flat = densify(project(f.line), 4)
+  const width = +f.tags.width || WIDTH[f.tags.highway] || 5
+  return { id: f.id, tags: f.tags, flat, width, kind: f.tags.highway, surface: surfaceOf(f.tags), bridge: !!f.tags.bridge && f.tags.bridge !== 'no', name: f.tags['name:en'] || f.tags.name || '' }
+}).filter(r => { for (let i = 0; i < r.flat.length; i += 2) if (inside(r.flat[i], r.flat[i + 1], 60)) return true; return false })
+const target = new Float32Array(N * N), weight = new Float32Array(N * N)
+// Bank shaping: distance from each cell to the nearest carriageway edge, and the road
+// height there. Used after flattening to cap how steeply the verge may rise or fall.
+const BANK_SLOPE = 0.36, SHOULDER = res, BANK_REACH = 30
+const edgeDist = new Float32Array(N * N).fill(Infinity), edgeHeight = new Float32Array(N * N)
+const centreDist = new Float32Array(N * N).fill(Infinity)
+// Pass 1: each road's height profile, smoothed along the road (±40 m): real roads are graded,
+// they do not follow every 30 m DEM undulation.
+for (const r of roads) {
+  const n = r.flat.length / 2
+  const base = Array.from({ length: n }, (_, k) => sampleGrid(height, r.flat[2 * k], r.flat[2 * k + 1]))
+  r.profile = base.map((_, k) => { let s = 0, c = 0; for (let o = -10; o <= 10; o++) { const v = base[k + o]; if (v !== undefined) { s += v; c++ } } return s / c })
+}
+// Pass 2: junctions. Roads that share an OSM node must agree on its height; separately
+// smoothed profiles could differ by metres on a hillside, leaving a step where they meet.
+// Each shared node gets the mean height, and each road's profile is corrected toward its
+// anchors (linear between anchors, fading out over 40 m beyond the outermost one).
+const nodeKey = (x, z) => `${x.toFixed(2)},${z.toFixed(2)}`
+const shared = new Map()
+for (const r of roads) for (let k = 0; k < r.flat.length / 2; k++) {
+  const key = nodeKey(r.flat[2 * k], r.flat[2 * k + 1])
+  if (!shared.has(key)) shared.set(key, [])
+  shared.get(key).push([r, k])
+}
+let junctions = 0, worstGap = 0
+for (const users of shared.values()) {
+  if (new Set(users.map(u => u[0])).size < 2) continue
+  junctions++
+  const mean = users.reduce((s, [r, k]) => s + r.profile[k], 0) / users.length
+  for (const [r, k] of users) { worstGap = Math.max(worstGap, Math.abs(r.profile[k] - mean)); (r.anchors ??= []).push([k, mean - r.profile[k]]) }
+}
+const along = r => { const d = [0]; for (let k = 1; k < r.flat.length / 2; k++) d.push(d[k - 1] + Math.hypot(r.flat[2 * k] - r.flat[2 * k - 2], r.flat[2 * k + 1] - r.flat[2 * k - 1])); return d }
+for (const r of roads) {
+  if (!r.anchors) continue
+  const a = r.anchors.sort((p, q) => p[0] - q[0]), dist = along(r), n = dist.length
+  const correction = k => {
+    if (k <= a[0][0]) return a[0][1] * Math.max(0, 1 - (dist[a[0][0]] - dist[k]) / 40)
+    const last = a[a.length - 1]
+    if (k >= last[0]) return last[1] * Math.max(0, 1 - (dist[k] - dist[last[0]]) / 40)
+    let i = 0; while (a[i + 1][0] < k) i++
+    const [k0, c0] = a[i], [k1, c1] = a[i + 1], t = (dist[k] - dist[k0]) / Math.max(1e-6, dist[k1] - dist[k0])
+    return c0 + (c1 - c0) * t
+  }
+  // Smooth the correction itself (±12 m) so anchors do not leave a kink, then re-pin the
+  // anchors exactly so every road still meets its junction at the agreed height.
+  const raw = Array.from({ length: n }, (_, k) => correction(k))
+  const eased = raw.map((_, k) => { let s = 0, c = 0; for (let o = -3; o <= 3; o++) { const v = raw[k + o]; if (v !== undefined) { s += v; c++ } } return s / c })
+  for (const [k] of a) for (let o = -2; o <= 2; o++) if (eased[k + o] !== undefined) eased[k + o] += (raw[k + o] - eased[k + o]) * (1 - Math.abs(o) / 3)
+  for (let k = 0; k < n; k++) r.profile[k] += eased[k]
+}
+log(`junctions reconciled: ${junctions} (largest disagreement ${worstGap.toFixed(2)} m)`)
+for (const r of roads) if (r.bridge) { const n = r.profile.length; for (let k = 0; k < n; k++) r.profile[k] = r.profile[0] + (r.profile[n - 1] - r.profile[0]) * k / Math.max(1, n - 1) }
+// Pass 3: lay the roads into the terrain.
+for (const r of roads) {
+  const n = r.flat.length / 2, profile = r.profile
+  if (r.bridge) continue
+  // Full flattening reaches one grid cell past the edge so bilinear sampling across the
+  // carriageway stays level; the verge then blends back to the hillside over 5 m.
+  const halfW = r.width / 2, flat = halfW + res, reach = halfW + BANK_REACH
+  for (let k = 0; k < n - 1; k++) {
+    const ax = r.flat[2 * k], az = r.flat[2 * k + 1], bx = r.flat[2 * k + 2], bz = r.flat[2 * k + 3]
+    const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz || 1
+    for (let j = Math.max(0, Math.floor(gz(Math.min(az, bz) - reach))); j <= Math.min(N - 1, Math.ceil(gz(Math.max(az, bz) + reach))); j++)
+      for (let i = Math.max(0, Math.floor(gx(Math.min(ax, bx) - reach))); i <= Math.min(N - 1, Math.ceil(gx(Math.max(ax, bx) + reach))); i++) {
+        const x = -half + i * res, z = -half + j * res
+        const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / len2))
+        const d = Math.hypot(x - ax - dx * t, z - az - dz * t)
+        if (d > reach) continue
+        const idx = j * N + i, roadH = profile[k] + (profile[k + 1] - profile[k]) * t
+        const edge = Math.max(0, d - halfW)
+        if (edge < edgeDist[idx]) { edgeDist[idx] = edge; edgeHeight[idx] = roadH }
+        if (d > flat + 5) continue
+        const w = 1 - smooth(flat, flat + 5, d)
+        // Full-weight cells belong to the road whose centreline is nearest; first-come used
+        // to let a steep side street overwrite the main road's surface near every junction.
+        if (w > weight[idx] || (w === weight[idx] && d < centreDist[idx])) { weight[idx] = w; target[idx] = roadH; centreDist[idx] = d }
+        if (d < halfW && mask[idx] !== MASK.water) mask[idx] = MASK.road
+      }
+  }
+}
+for (let k = 0; k < N * N; k++) if (weight[k] > 0) height[k] += (target[k] - 0.06 - height[k]) * weight[k]
+// Cap the bank beside each road: level across the flattened verge (one grid cell), then at most 1:2.75 (about 20°)
+// up or down until it meets the natural slope. The 5 m grid otherwise turned hillside cuts
+// into near-vertical steps at the tarmac edge that lifted any wheel that touched them.
+let banked = 0
+for (let k = 0; k < N * N; k++) {
+  // Water cells too: a lake bed lowered beside a road otherwise left a sheer drop; capping it
+  // gives a sloping shore that emerges from the water.
+  if (!Number.isFinite(edgeDist[k])) continue
+  const allowed = BANK_SLOPE * Math.max(0, edgeDist[k] - SHOULDER), road = edgeHeight[k] - 0.06
+  const capped = Math.min(road + allowed, Math.max(road - allowed, height[k]))
+  if (Math.abs(capped - height[k]) > 0.01) { height[k] = capped; banked++ }
+}
+log(`roads: ${roads.length}, bank cells reshaped: ${banked}, terraced cells: ${terraced}, lakes: ${lakes.map(l => `${l.name} @ ${l.level} m`).join(', ')}`)
+
+// Buildings: extruded footprints standing on the lowest ground under them, walls
+// continuing down so no side floats. Heights from OSM where tagged, else approximated.
+const buildings = []
+let tagged = 0
+for (const f of polys('building')) {
+  const ring = f.flat[0]
+  const c = bounds(ring), cx = (c.x0 + c.x1) / 2, cz = (c.z0 + c.z1) / 2
+  if (!inside(cx, cz)) continue
+  const area = ringArea(ring)
+  if (area < 8) continue
+  let lo = Infinity, hi = -Infinity
+  for (let i = 0; i < ring.length; i += 2) { const h = sampleGrid(height, ring[i], ring[i + 1]); lo = Math.min(lo, h); hi = Math.max(hi, h) }
+  const levelsTag = parseFloat(f.tags['building:levels']), heightTag = parseFloat(f.tags.height)
+  const rnd = hash(f.id)
+  let levels = levelsTag || (area < 45 ? 1 + Math.round(rnd) : area < 160 ? 2 + Math.round(rnd * 1.4) : 3 + Math.round(rnd * 2))
+  const approx = !(levelsTag || heightTag)
+  if (!approx) tagged++
+  const tall = heightTag || levels * 3.05 + 0.5
+  buildings.push({ id: f.id, ring: ring.map(v => +v.toFixed(2)), bottom: +(lo - 0.6).toFixed(2), top: +(hi + tall).toFixed(2), levels, approx, kind: f.tags.building, tone: Math.floor(rnd * 997) })
+  eachCell([ring], k => { mask[k] = MASK.building })
+}
+log(`buildings: ${buildings.length} (${tagged} with OSM height/levels)`)
+
+// Trees: denser inside mapped forest, sparse in scrub, procedural on steep open ground.
+const trees = []
+let mapped = 0, procedural = 0
+for (let z = -half; z < half; z += 6) for (let x = -half; x < half; x += 6) {
+  const rnd = hash(`${x},${z}`), px = x + rnd * 5, pz = z + hash(`${z},${x}`) * 5
+  const k = Math.round(gz(pz)) * N + Math.round(gx(px)), m = mask[k]
+  if (m === MASK.road || m === MASK.building || m === MASK.water || m === MASK.field) continue
+  const slope = k > N && k < N * N - N ? Math.hypot(raw[k + 1] - raw[k - 1], raw[k + N] - raw[k - N]) / (2 * res) : 0
+  const p = m === MASK.forest ? 0.7 : m === MASK.scrub ? 0.18 : slope > 0.3 ? 0.22 : 0.012
+  if (hash(`t${x}${z}`) > p) continue
+  const scale = m === MASK.scrub ? 3 + rnd * 4 : 8 + rnd * 12
+  trees.push(+px.toFixed(1), +sampleGrid(height, px, pz).toFixed(2), +pz.toFixed(1), +scale.toFixed(1))
+  if (m === MASK.forest || m === MASK.scrub) mapped++; else procedural++
+}
+log(`trees: ${trees.length / 4} (${mapped} in mapped forest/scrub, ${procedural} procedural on slopes)`)
+
+// Streams and rivers: ribbons draped on the terrain (visual only).
+const streams = features.filter(f => f.kind === 'waterway').map(f => ({ width: f.tags.waterway === 'river' ? 14 : 3, pts: densify(project(f.line), 6).map(v => +v.toFixed(1)) }))
+
+// --- chunks --------------------------------------------------------------------------
+rmSync(out, { recursive: true, force: true })
+mkdirSync(`${out}/chunks`, { recursive: true })
+const b64 = typed => Buffer.from(typed.buffer, typed.byteOffset, typed.byteLength).toString('base64')
+const chunkOf = (x, z) => [Math.min(chunksPerSide - 1, Math.max(0, Math.floor((x + half) / region.chunk))), Math.min(chunksPerSide - 1, Math.max(0, Math.floor((z + half) / region.chunk)))]
+const chunks = []
+for (let cz = 0; cz < chunksPerSide; cz++) for (let cx = 0; cx < chunksPerSide; cx++) {
+  const h = new Float32Array(per * per), m = new Uint8Array(per * per)
+  for (let j = 0; j < per; j++) for (let i = 0; i < per; i++) {
+    const src = (cz * (per - 1) + j) * N + cx * (per - 1) + i
+    h[j * per + i] = height[src]; m[j * per + i] = mask[src]
+  }
+  chunks.push({ cx, cz, x0: -half + cx * region.chunk, z0: -half + cz * region.chunk, n: per, heights: b64(h), mask: b64(m), roads: [], buildings: [], trees: [] })
+}
+const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * chunksPerSide + cx] }
+// Split each road into runs of segments by chunk so a chunk draws only its own pieces.
+for (const r of roads) {
+  let run = null, owner = null
+  const n = r.flat.length / 2
+  for (let k = 0; k < n - 1; k++) {
+    const mx = (r.flat[2 * k] + r.flat[2 * k + 2]) / 2, mz = (r.flat[2 * k + 1] + r.flat[2 * k + 3]) / 2
+    if (!inside(mx, mz)) { run = null; continue }
+    const c = chunkAt(mx, mz)
+    if (c !== owner || !run) {
+      owner = c
+      run = { kind: r.kind, surface: r.surface, width: r.width, bridge: r.bridge, name: r.name, pts: [], hs: r.bridge ? [] : undefined }
+      c.roads.push(run)
+      run.pts.push(+r.flat[2 * k].toFixed(2), +r.flat[2 * k + 1].toFixed(2))
+      if (r.bridge) run.hs.push(+r.profile[k].toFixed(2))
+    }
+    run.pts.push(+r.flat[2 * k + 2].toFixed(2), +r.flat[2 * k + 3].toFixed(2))
+    if (r.bridge) run.hs.push(+r.profile[k + 1].toFixed(2))
+  }
+}
+for (const b of buildings) { const c = bounds(b.ring); chunkAt((c.x0 + c.x1) / 2, (c.z0 + c.z1) / 2).buildings.push(b) }
+for (let i = 0; i < trees.length; i += 4) chunkAt(trees[i], trees[i + 2]).trees.push(...trees.slice(i, i + 4))
+for (const c of chunks) writeFileSync(`${out}/chunks/${c.cx}_${c.cz}.json`, JSON.stringify(c))
+
+// --- distant terrain (whole DEM tile from a COG overview, visual only) ---------------
+const far = await readDem(region.dem.source, { south: 28.0, north: 29.0, west: 83.0, east: 84.0 }, 2)
+const step = 3, cols = Math.floor(far.width / step), rows = Math.floor(far.height / step)
+const distant = new Float32Array(cols * rows)
+for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) distant[j * cols + i] = far.data[(j * step) * far.width + i * step]
+writeFileSync(`${out}/distant.bin`, Buffer.from(distant.buffer))
+log(`distant terrain ${cols}×${rows}, highest ${Math.max(...distant).toFixed(0)} m`)
+
+// --- spawn: on Lakeside if mapped, otherwise the longest main road near the centre ---
+const candidates = roads.filter(r => ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.kind) && !r.bridge)
+const lakeside = candidates.filter(r => /lakeside/i.test(r.name))
+const pool = lakeside.length ? lakeside : candidates
+let spawn = null, best = Infinity
+for (const r of pool) for (let k = 1; k < r.flat.length / 2 - 1; k++) {
+  const x = r.flat[2 * k], z = r.flat[2 * k + 1], d = Math.hypot(x, z) + (lakeside.length ? 0 : (r.kind === 'residential' ? 400 : 0))
+  if (d < best && inside(x, z, -200)) { best = d; spawn = { x, z, yaw: Math.atan2(r.flat[2 * k + 2] - r.flat[2 * k - 2], r.flat[2 * k + 3] - r.flat[2 * k - 1]), road: r.name || r.kind } }
+}
+spawn.y = sampleGrid(height, spawn.x, spawn.z) + 0.9
+
+let minH = Infinity, maxH = -Infinity
+for (const v of height) { minH = Math.min(minH, v); maxH = Math.max(maxH, v) }
+const geoOf = (x, z) => { const g = proj.toGeo(x, z); return { lat: +g.lat.toFixed(6), lon: +g.lon.toFixed(6) } }
+const manifest = {
+  id: region.id, name: region.name, generated: new Date().toISOString(),
+  origin: region.origin, size: region.size, chunk: region.chunk, resolution: res, chunksPerSide,
+  projection: 'Local tangent plane on WGS84 at origin: +x east, +z south, y metres above sea level',
+  bounds: { southWest: geoOf(-half, half), northEast: geoOf(half, -half) },
+  elevation: { min: +minH.toFixed(1), max: +maxH.toFixed(1) },
+  spawn: { ...spawn, ...geoOf(spawn.x, spawn.z) },
+  chunks: chunks.map(c => ({ cx: c.cx, cz: c.cz, file: `chunks/${c.cx}_${c.cz}.json`, roads: c.roads.length, buildings: c.buildings.length, trees: c.trees.length / 4 })),
+  lakes, streams,
+  mapRoads: roads.map(r => ({ kind: r.kind, pts: r.flat.filter((_, i) => i % 4 < 2).map(v => +v.toFixed(0)) })),
+  distant: { file: 'distant.bin', cols, rows, west: far.west + far.dLon * step / 2, north: far.north - far.dLat * step / 2, dLon: far.dLon * step, dLat: far.dLat * step },
+  stats: { roads: roads.length, buildings: buildings.length, buildingsWithHeight: tagged, trees: trees.length / 4, treesMapped: mapped, treesProcedural: procedural, terracedCells: terraced },
+  sources: [
+    { data: 'Roads, buildings, water, land cover', name: 'OpenStreetMap', licence: 'ODbL 1.0', attribution: '© OpenStreetMap contributors', url: 'https://www.openstreetmap.org/copyright', retrieved: JSON.parse(readFileSync(region.osm, 'utf8')).osm3s?.timestamp_osm_base },
+    { data: 'Elevation', name: region.dem.name, licence: 'Copernicus DEM GLO-30 licence (free, worldwide, with attribution)', attribution: '© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved', url: region.dem.source }
+  ],
+  approximations: [
+    'Building heights: OSM height/levels where tagged, otherwise 1–5 floors estimated from footprint area',
+    'Untagged road surfaces are assumed asphalt; road widths are per-class defaults unless width is tagged',
+    'Farmland terraces, lake depth and trees outside mapped forest/scrub are procedural',
+    'Copernicus DEM is a surface model: some tree and building heights are included in the terrain'
+  ]
+}
+writeFileSync(`${out}/manifest.json`, JSON.stringify(manifest))
+log(`wrote ${out}: ${chunks.length} chunks, spawn on "${spawn.road}" at ${manifest.spawn.lat}, ${manifest.spawn.lon}`)

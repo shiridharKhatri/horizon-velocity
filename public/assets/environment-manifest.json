@@ -1,0 +1,92 @@
+[
+  {
+    "name": "kloppenheim_06_puresky hdri",
+    "path": "/assets/hdri/sky.hdr",
+    "author": "Greg Zaal, Jarod Guest",
+    "source": "https://polyhaven.com/a/kloppenheim_06_puresky",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "995d68b1656f26452572645c0ffe898b"
+  },
+  {
+    "name": "pine_tree_01 twig_diff",
+    "path": "/assets/vegetation/twig.jpg",
+    "author": "Rob Tuytel, Rico Cilliers",
+    "source": "https://polyhaven.com/a/pine_tree_01",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "b6e5f4e8c228c275e5ff75cb165c2e1f"
+  },
+  {
+    "name": "pine_tree_01 twig_alpha",
+    "path": "/assets/vegetation/twig-alpha.png",
+    "author": "Rob Tuytel, Rico Cilliers",
+    "source": "https://polyhaven.com/a/pine_tree_01",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "641911a5a3f543911dad04ebb26e7bca"
+  },
+  {
+    "name": "asphalt_track diffuse",
+    "path": "/assets/textures/asphalt-diffuse.jpg",
+    "author": "Dimitrios Savva",
+    "source": "https://polyhaven.com/a/asphalt_track",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "92e0682878c39430e521cce235ac1f75"
+  },
+  {
+    "name": "asphalt_track nor_gl",
+    "path": "/assets/textures/asphalt-nor_gl.jpg",
+    "author": "Dimitrios Savva",
+    "source": "https://polyhaven.com/a/asphalt_track",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "d61d8e22e24ea0e44873b9c9c97d4e0c"
+  },
+  {
+    "name": "asphalt_track rough",
+    "path": "/assets/textures/asphalt-rough.jpg",
+    "author": "Dimitrios Savva",
+    "source": "https://polyhaven.com/a/asphalt_track",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "c57f7b3a42ebfaf58e44c0ccc83326c3"
+  },
+  {
+    "name": "grass_ground diffuse",
+    "path": "/assets/textures/grass.jpg",
+    "author": "Charlotte Baglioni",
+    "source": "https://polyhaven.com/a/grass_ground",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "299047258586c762735b7284d3c662c3"
+  },
+  {
+    "name": "rocky_terrain diffuse",
+    "path": "/assets/textures/rock.jpg",
+    "author": "Amal Kumar",
+    "source": "https://polyhaven.com/a/rocky_terrain",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "306ae62c38ab1942a63e831a534875ab"
+  },
+  {
+    "name": "Forest Ambience",
+    "path": "/assets/audio/forest.mp3",
+    "author": "TinyWorlds",
+    "source": "https://opengameart.org/content/forest-ambience",
+    "license": "CC0-1.0",
+    "attributionRequired": false,
+    "status": "bundled",
+    "md5": "d29c7895fa9e39a23b5d8d938bab06f5"
+  }
+]

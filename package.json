@@ -1,0 +1,28 @@
+{
+  "name": "horizon-velocity",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "vitest run tests --exclude '**/*.spec.js'",
+    "test:browser": "playwright test",
+    "build:region": "node scripts/geo/build-region.mjs",
+    "verify:region": "node scripts/geo/verify-region.mjs"
+  },
+  "dependencies": {
+    "@dimforge/rapier3d-compat": "^0.21.0",
+    "lucide-react": "^1.82.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.65.1",
+    "geotiff": "^2.1.3",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  }
+}

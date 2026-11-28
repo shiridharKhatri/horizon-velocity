@@ -1,0 +1,857 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  ArrowRight,
+  Flag,
+  Volume2,
+  VolumeX,
+  ChevronRight,
+  X,
+  Pause,
+  Camera,
+} from "lucide-react";
+import { defaults, presets, readSave, save } from "./state";
+import { circuit, difficulties } from "./config/race";
+import { handling } from "./config/handling";
+import { regions, regionById } from "./config/regions";
+import "./style.css";
+
+// Main menu entries: [id, label, detail].
+const menu = [
+  ["drive", "Free Roam", "Alpine Frontier · open roads"],
+  ["race", "Race", "Alpine Circuit · Vista time trial"],
+  ["garage", "Garage", "Paint, finish and car details"],
+  ["settings", "Settings", "Graphics, audio and controls"],
+  ["credits", "Credits", "Assets and licences"],
+];
+// Spec-sheet figures derived from the handling configuration (fictional tune).
+const peakPower = Math.round(
+  Math.max(...handling.torqueCurve.map(([rpm, nm]) => (nm * rpm * Math.PI) / 30000)),
+);
+const specs = [
+  ["Power", `${peakPower} kW`],
+  ["Torque", `${Math.max(...handling.torqueCurve.map((p) => p[1]))} N·m`],
+  ["Mass", `${handling.massKg.toLocaleString("en")} kg`],
+  ["Layout", `${handling.drivetrain} · ${handling.gearRatios.length}-speed`],
+];
+
+function FrontEnd({ onSelect, prefs, car, ready, onMute, onFullscreen }) {
+  const [focus, setFocus] = useState(0);
+  const items = useRef([]);
+  useEffect(() => {
+    items.current[0]?.focus();
+  }, []);
+  function move(e) {
+    const step = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
+    if (!step) return;
+    e.preventDefault();
+    const next = (focus + step + menu.length) % menu.length;
+    setFocus(next);
+    items.current[next]?.focus();
+  }
+  return (
+    <div className="front">
+      <div className="frontTop">
+        <Brand />
+        <div className="driver">
+          <span>Driver</span>
+          <strong>Local profile</strong>
+          <span>
+            {prefs.wins} wins · {prefs.races} races
+          </span>
+        </div>
+      </div>
+      <nav className="mainMenu" aria-label="Main menu" onKeyDown={move}>
+        {menu.map(([id, label, detail], i) => (
+          <button
+            key={id}
+            ref={(el) => (items.current[i] = el)}
+            aria-label={label}
+            className={i === focus ? "on" : ""}
+            onFocus={() => setFocus(i)}
+            onMouseEnter={() => setFocus(i)}
+            onClick={() => onSelect(id)}
+          >
+            <span className="label">{label}</span>
+            <span className="detail">{detail}</span>
+          </button>
+        ))}
+      </nav>
+      <aside className="carSheet">
+        <small>Your car</small>
+        <h3>{ready ? car : "Loading…"}</h3>
+        <dl>
+          {specs.map(([k, v]) => (
+            <div key={k}>
+              <dt>{k}</dt>
+              <dd>{v}</dd>
+            </div>
+          ))}
+        </dl>
+      </aside>
+      <footer className="prompts">
+        <span>
+          <kbd>↑</kbd>
+          <kbd>↓</kbd> Navigate
+        </span>
+        <span>
+          <kbd>Enter</kbd> Select
+        </span>
+        <button onClick={onFullscreen}>
+          <kbd>F</kbd> Fullscreen
+        </button>
+        <button onClick={onMute} aria-label="Toggle sound">
+          {prefs.muted ? <VolumeX size={15} /> : <Volume2 size={15} />}
+          {prefs.muted ? "Sound off" : "Sound on"}
+        </button>
+      </footer>
+    </div>
+  );
+}
+const fmt = (t) => new Date((t || 0) * 1000).toISOString().slice(14, 22);
+function Atmosphere({ prefs, change }) {
+  return [
+    [
+      "weather",
+      "Weather",
+      ["Clear", "Partly cloudy", "Overcast", "Fog", "Light rain", "Heavy rain"],
+    ],
+    [
+      "hour",
+      "Time of day",
+      ["Sunrise", "Morning", "Afternoon", "Golden hour", "Sunset", "Night"],
+    ],
+  ].map(([key, title, options]) => (
+    <label key={key}>
+      {title}
+      <select
+        value={prefs[key]}
+        onChange={(e) => change({ [key]: e.target.value })}
+      >
+        {options.map((o) => (
+          <option key={o}>{o}</option>
+        ))}
+      </select>
+    </label>
+  ));
+}
+function Brand() {
+  return (
+    <div className="brand">
+      <i>
+        <b />
+        <b />
+        <b />
+      </i>
+      <span>
+        HORIZON <strong>VELOCITY</strong>
+      </span>
+    </div>
+  );
+}
+/** North-up road network for real regions; the minimap follows the player. */
+function GeoMap({ roads, lakes, hud, large }) {
+  if (!roads?.length) return null;
+  const x = hud.x || 0,
+    z = hud.z || 0;
+  const box = large ? [-1600, -1600, 3200, 3200] : [x - 380, z - 380, 760, 760];
+  const line = (pts) =>
+    "M" + pts.reduce((s, v, i) => s + (i % 2 ? "," : i ? " L" : "") + v, "");
+  return (
+    <svg
+      className={large ? "atlas" : "minimap"}
+      viewBox={box.join(" ")}
+      aria-label="Road map"
+    >
+      {lakes?.map((l, i) => (
+        <path key={i} d={l.rings.map((r) => line(r) + " Z").join(" ")} fill="#36586a" fillRule="evenodd" />
+      ))}
+      {roads.map((r, i) => (
+        <path
+          key={i}
+          d={line(r.pts)}
+          fill="none"
+          stroke={["primary", "secondary", "tertiary"].includes(r.kind) ? "#f1e7c8" : "#a9ada3"}
+          strokeWidth={(large ? 1.6 : 1) * (["primary", "secondary"].includes(r.kind) ? 9 : 5)}
+          strokeLinecap="round"
+        />
+      ))}
+      <path
+        transform={`translate(${x} ${z}) rotate(${180 - ((hud.heading || 0) * 180) / Math.PI}) scale(${large ? 2.4 : 1})`}
+        d="M0 -18L13 14L0 8L-13 14Z"
+        fill="#ffc959"
+        stroke="#272c27"
+        strokeWidth="3"
+      />
+    </svg>
+  );
+}
+function RoadMap({ route, hud, large }) {
+  if (!route?.length) return null;
+  const xs = route.map((p) => p.x),
+    zs = route.map((p) => -p.z),
+    x = Math.min(...xs) - 35,
+    y = Math.min(...zs) - 35,
+    w = Math.max(...xs) - x + 35,
+    h = Math.max(...zs) - y + 35;
+  return (
+    <svg
+      className={large ? "atlas" : "minimap"}
+      viewBox={[x, y, w, h].join(" ")}
+      aria-label="Map of Alpine Frontier"
+    >
+      <path
+        d={"M" + route.map((p) => p.x + "," + -p.z).join(" L") + " Z"}
+        fill="none"
+        stroke="#e4e5d9"
+        strokeWidth={large ? 4 : 10}
+      />
+      {hud.race?.cp && (
+        <circle
+          cx={hud.race.cp.x}
+          cy={-hud.race.cp.z}
+          r="13"
+          fill="#fac95d"
+        />
+      )}
+      <circle cx={0} cy={0} r="8" fill="#94cba8" />
+      <path
+        transform={`translate(${hud.x || 0} ${-hud.z || 0}) rotate(${((hud.heading || 0) * 180) / Math.PI})`}
+        d="M0 -18L13 14L0 8L-13 14Z"
+        fill="#ffc959"
+        stroke="#272c27"
+        strokeWidth="3"
+      />
+    </svg>
+  );
+}
+function App() {
+  const [screen, S] = useState("menu"),
+    [prefs, P] = useState(readSave),
+    [hud, H] = useState({}),
+    [error, E] = useState(""),
+    [ready, B] = useState(false),
+    [back, K] = useState("menu"),
+    [result, F] = useState({}),
+    [controls, J] = useState(false);
+  const host = useRef(),
+    game = useRef(),
+    pending = useRef(),
+    latest = useRef({}),
+    drag = useRef(null),
+    alive = useRef(true);
+  latest.current = { screen, prefs, back };
+  const change = (o) => P((s) => ({ ...s, ...o }));
+  function go(s) {
+    S(s);
+    game.current?.mode(
+      s === "drive"
+        ? "drive"
+        : s === "garage"
+          ? "garage"
+          : s === "photo"
+            ? "photo"
+            : s === "menu"
+              ? "showcase"
+              : "paused",
+    );
+  }
+  function close() {
+    go(
+      ["pause", "map", "photo"].includes(latest.current.screen)
+        ? "drive"
+        : latest.current.back,
+    );
+  }
+  function handle(type, data) {
+    if (!alive.current) return;
+    const s = latest.current.screen;
+    if (type === "hud") {
+      if (s !== "menu") H(data);
+    } else if (type === "finish") {
+      F({ kind: "trial", time: data });
+      if (!latest.current.prefs.best || data < latest.current.prefs.best)
+        change({ best: data });
+      go("result");
+    } else if (type === "raceFinish") {
+      const p = latest.current.prefs;
+      const pb = !p.bestRace || data.time < p.bestRace;
+      F({ ...data, pb });
+      change({
+        races: p.races + 1,
+        wins: p.wins + (data.position === 1 ? 1 : 0),
+        bestRace: pb ? data.time : p.bestRace,
+        bestLap:
+          !p.bestLap || data.bestLap < p.bestLap ? data.bestLap : p.bestLap,
+      });
+      go("result");
+    } else if (type === "error") {
+      E(data);
+      go("error");
+    } else if (type === "action") {
+      if (data === "fullscreen") full();
+      if (data === "pause") {
+        if (s === "drive") go("pause");
+        else if (
+          [
+            "pause",
+            "photo",
+            "map",
+            "garage",
+            "settings",
+            "credits",
+            "race",
+          ].includes(s)
+        )
+          close();
+      }
+      if (data === "map" && ["drive", "map"].includes(s))
+        go(s === "map" ? "drive" : "map");
+      if (data === "photo" && ["drive", "photo"].includes(s))
+        go(s === "photo" ? "drive" : "photo");
+    }
+  }
+  async function openGame(destination, race = false, regionId) {
+    // race: false (free roam), "trial" or "circuit". regionId switches world if needed.
+    E("");
+    go("loading");
+    const wanted = regionId ?? latest.current.prefs.region;
+    try {
+      if (game.current && game.current.region !== wanted) {
+        // A different region is a different world: rebuild the engine for it.
+        game.current.dispose();
+        game.current = null;
+        pending.current = null;
+        B(false);
+      }
+      if (wanted !== latest.current.prefs.region) change({ region: wanted });
+      if (!game.current) {
+        pending.current ??= import("./engine/game").then((m) =>
+          m.createGame(
+            host.current,
+            { ...latest.current.prefs, region: wanted },
+            handle,
+          ),
+        );
+        game.current = await pending.current;
+        B(true);
+      }
+      if (destination === "drive") await game.current.start(race);
+      go(destination);
+    } catch (e) {
+      pending.current = null;
+      E(e.message);
+      go("error");
+    }
+  }
+  function panel(s) {
+    K(screen === "pause" ? "pause" : "menu");
+    if (s === "garage") openGame(s);
+    else go(s);
+  }
+  function full() {
+    (document.fullscreenElement
+      ? document.exitFullscreen()
+      : document.documentElement.requestFullscreen?.()
+    )?.catch(() => {});
+  }
+  useEffect(() => {
+    save(prefs);
+    game.current?.configure(prefs);
+  }, [prefs]);
+  useEffect(() => {
+    alive.current = true;
+    // Start the engine behind the menu so the front end shows the live scene.
+    openGame("menu");
+    const blur = () => {
+      if (latest.current.screen === "drive") go("pause");
+    };
+    window.addEventListener("blur", blur);
+    return () => {
+      alive.current = false;
+      window.removeEventListener("blur", blur);
+      if (pending.current)
+        pending.current.then((g) => g.dispose()).catch(() => {});
+    };
+  }, []);
+  const overlay = [
+    "regions",
+    "settings",
+    "credits",
+    "race",
+    "pause",
+    "map",
+    "photo",
+    "result",
+    "loading",
+    "error",
+    "garage",
+  ].includes(screen);
+  const gameView =
+    ["drive", "pause", "garage", "photo", "map", "result"].includes(screen) ||
+    (screen === "menu" && ready) ||
+    (screen === "settings" && back === "pause");
+  return (
+    <main>
+      <div
+        className="scene"
+        ref={host}
+        style={{ visibility: gameView ? "visible" : "hidden" }}
+        onPointerDown={(e) => {
+          drag.current = e.clientX;
+          e.target.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (drag.current !== null) {
+            game.current?.orbit(e.clientX - drag.current, 0);
+            drag.current = e.clientX;
+          }
+        }}
+        onPointerUp={() => (drag.current = null)}
+        onWheel={(e) => game.current?.orbit(0, e.deltaY)}
+      />
+      {screen === "menu" && (
+        <FrontEnd
+          prefs={prefs}
+          ready={ready}
+          car={game.current?.name}
+          onMute={() => change({ muted: !prefs.muted })}
+          onFullscreen={full}
+          onSelect={(id) =>
+            id === "drive" ? panel("regions") : panel(id)
+          }
+        />
+      )}
+      {screen === "drive" && (
+        <>
+          <div className="gameTop">
+            <Brand />
+            <button aria-label="Pause" onClick={() => go("pause")}>
+              <Pause />
+            </button>
+          </div>
+          <div className="navHUD">
+            <small>{regionById(game.current?.region).name.toUpperCase()}</small>
+            {game.current?.roads ? (
+              <GeoMap roads={game.current.roads} lakes={game.current.lakes} hud={hud} />
+            ) : (
+              <RoadMap route={game.current?.route} hud={hud} />
+            )}
+            <button onClick={() => go("map")}>M · Map</button>
+            {game.current?.roads && (
+              <small className="osm">© OpenStreetMap contributors</small>
+            )}
+          </div>
+          <div className="gauge">
+            <small>GEAR {hud.gear ?? 1}</small>
+            <strong data-testid="speed" data-camera={hud.view ?? 0}>
+              {Math.round(hud.speed || 0)}
+            </strong>{" "}
+            KM/H
+            <meter min="0" max="9000" value={hud.rpm || 0} />
+            {hud.damage > 0.02 && (
+              <small className="damage">
+                DAMAGE {Math.round(hud.damage * 100)}%
+              </small>
+            )}
+          </div>
+          {hud.race && hud.race.phase !== "finished" && (
+            <div className="raceHUD" data-testid="race-hud">
+              {hud.race.kind === "circuit" ? (
+                <>
+                  <b>
+                    P{hud.race.position}
+                    <small>/{hud.race.total}</small>
+                  </b>
+                  <span>
+                    LAP {hud.race.lap}/{hud.race.laps}
+                  </span>
+                </>
+              ) : (
+                <span>
+                  GATE {hud.race.gate}/{hud.race.gates}
+                </span>
+              )}
+              <span>{fmt(hud.race.time)}</span>
+            </div>
+          )}
+          {hud.race?.phase === "countdown" && (
+            <div className="countdown" data-testid="countdown">
+              {hud.race.countdown}
+            </div>
+          )}
+        </>
+      )}
+      {gameView && prefs.debug && (
+        <pre className="debug">
+          {hud.backend} · {hud.resolution}
+          {"\n"}
+          {hud.fps} FPS · {hud.ms?.toFixed(1)} ms{"\n"}
+          {hud.calls} draws · {hud.tris} triangles{"\n"}
+          {hud.bodies} bodies · {hud.chunks} forest cells
+        </pre>
+      )}
+      {overlay && (
+        <div
+          className={
+            "overlay " + (["garage", "photo"].includes(screen) ? "side" : "")
+          }
+        >
+          <article>
+            <div className="panelTop">
+              <Brand />
+              {!["loading", "error"].includes(screen) && (
+                <button
+                  aria-label="Close"
+                  onClick={() =>
+                    ["result", "credits", "race", "garage", "regions"].includes(screen)
+                      ? go("menu")
+                      : close()
+                  }
+                >
+                  <X size={20} />
+                </button>
+              )}
+            </div>
+            {screen === "loading" ? (
+              <>
+                <h2>Loading pass…</h2>
+                <p>Preparing terrain, vehicle and physics.</p>
+              </>
+            ) : screen === "error" ? (
+              <>
+                <h2>Engine unavailable</h2>
+                <p>{error}</p>
+                <button onClick={() => go("menu")}>Main menu</button>
+              </>
+            ) : null}
+            {screen === "settings" && (
+              <>
+                <h2>Settings</h2>
+                <div className="tabs">
+                  <button
+                    className={!controls ? "active" : ""}
+                    onClick={() => J(false)}
+                  >
+                    Preferences
+                  </button>
+                  <button
+                    className={controls ? "active" : ""}
+                    onClick={() => J(true)}
+                  >
+                    Controls
+                  </button>
+                </div>
+                {controls ? (
+                  <dl>
+                    {[
+                      ["Drive", "W A S D / arrows"],
+                      ["Handbrake", "Space"],
+                      ["Camera / headlights", "C / L"],
+                      ["Reset / fullscreen", "R / F"],
+                      ["Map / photo", "M / P"],
+                      ["Pause", "Esc"],
+                      ["Gamepad", "Triggers + left stick"],
+                    ].map(([a, b]) => (
+                      <div key={a}>
+                        <dt>{a}</dt>
+                        <dd>{b}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                ) : (
+                  <>
+                    <label>
+                      Graphics preset
+                      <select
+                        value={prefs.preset}
+                        onChange={(e) =>
+                          change({
+                            preset: e.target.value,
+                            scale: presets[e.target.value],
+                          })
+                        }
+                      >
+                        {Object.keys(presets).map((p) => (
+                          <option key={p}>{p}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Resolution · {Math.round(prefs.scale * 100)}%
+                      <input
+                        type="range"
+                        min=".5"
+                        max="1.5"
+                        step=".05"
+                        value={prefs.scale}
+                        onChange={(e) => change({ scale: +e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Adaptive resolution
+                      <input
+                        type="checkbox"
+                        checked={prefs.adaptive}
+                        onChange={(e) => change({ adaptive: e.target.checked })}
+                      />
+                    </label>
+                    <Atmosphere prefs={prefs} change={change} />
+                    <label>
+                      Engine volume
+                      <input
+                        type="range"
+                        min="0"
+                        max="1"
+                        step=".01"
+                        value={prefs.volume}
+                        onChange={(e) => change({ volume: +e.target.value })}
+                      />
+                    </label>
+                    <label>
+                      Performance overlay
+                      <input
+                        type="checkbox"
+                        checked={prefs.debug}
+                        onChange={(e) => change({ debug: e.target.checked })}
+                      />
+                    </label>
+                  </>
+                )}
+              </>
+            )}
+            {screen === "garage" && (
+              <>
+                <small>GARAGE</small>
+                <h2>{game.current?.name}</h2>
+                <label>
+                  Body paint
+                  <input
+                    type="color"
+                    value={prefs.paint}
+                    onChange={(e) => change({ paint: e.target.value })}
+                  />
+                </label>
+                <label>
+                  Finish
+                  <select
+                    value={prefs.finish}
+                    onChange={(e) => change({ finish: e.target.value })}
+                  >
+                    <option value="gloss">Gloss</option>
+                    <option value="matte">Matte</option>
+                  </select>
+                </label>
+                <p>Drag to orbit · Scroll to zoom</p>
+                <button className="launch" onClick={() => openGame("drive")}>
+                  Enter free roam <ArrowRight />
+                </button>
+              </>
+            )}
+            {screen === "race" && (
+              <>
+                <Flag />
+                <h2>{circuit.name}</h2>
+                <p>
+                  {circuit.laps} laps against three rivals. Pass every gate in
+                  order; missed gates do not count.
+                </p>
+                <label>
+                  Rival difficulty
+                  <select
+                    aria-label="Rival difficulty"
+                    value={prefs.difficulty}
+                    onChange={(e) => change({ difficulty: e.target.value })}
+                  >
+                    {Object.keys(difficulties).map((d) => (
+                      <option key={d}>{d}</option>
+                    ))}
+                  </select>
+                </label>
+                <label>
+                  Best race · best lap
+                  <strong>
+                    {prefs.bestRace ? fmt(prefs.bestRace) : "—"} ·{" "}
+                    {prefs.bestLap ? fmt(prefs.bestLap) : "—"}
+                  </strong>
+                </label>
+                <label>
+                  Wins
+                  <strong>
+                    {prefs.wins} / {prefs.races}
+                  </strong>
+                </label>
+                <button
+                  className="launch"
+                  onClick={() => openGame("drive", "circuit", "alpine")}
+                >
+                  Start circuit race <ArrowRight />
+                </button>
+                <h3>Vista time trial</h3>
+                <p>One solo lap through all 12 gates.</p>
+                <label>
+                  Personal best
+                  <strong>{prefs.best ? fmt(prefs.best) : "—"}</strong>
+                </label>
+                <button onClick={() => openGame("drive", "trial", "alpine")}>
+                  Start time trial <ArrowRight />
+                </button>
+              </>
+            )}
+            {screen === "result" && (
+              <>
+                <Flag />
+                {result.kind === "circuit" ? (
+                  <>
+                    <h2>
+                      {result.position === 1
+                        ? "Victory"
+                        : `Finished P${result.position}`}
+                    </h2>
+                    <p>
+                      {fmt(result.time)} · best lap {fmt(result.bestLap)}
+                      {result.pb ? " · new personal best" : ""}
+                    </p>
+                    <ol className="standings">
+                      {result.standings.map((r, i) => (
+                        <li
+                          key={r.id}
+                          className={r.id === "player" ? "you" : ""}
+                        >
+                          <span>P{i + 1}</span>
+                          <span>{r.name}</span>
+                          <span>
+                            {r.time !== null
+                              ? fmt(r.time)
+                              : `Lap ${Math.min(r.lap + 1, circuit.laps)}`}
+                          </span>
+                        </li>
+                      ))}
+                    </ol>
+                  </>
+                ) : (
+                  <>
+                    <h2>Lap complete</h2>
+                    <p>{fmt(result.time)}</p>
+                  </>
+                )}
+                <button onClick={() => openGame("drive", result.kind)}>
+                  Race again
+                </button>
+                <button onClick={() => go("menu")}>Main menu</button>
+              </>
+            )}
+            {screen === "pause" && (
+              <>
+                <h2>Paused</h2>
+                {[
+                  ["Resume", () => go("drive")],
+                  [
+                    "Reset vehicle",
+                    () => {
+                      go("drive");
+                      game.current.action("reset");
+                    },
+                  ],
+                  ["Settings", () => panel("settings")],
+                  ["Main menu", () => go("menu")],
+                ].map(([n, f]) => (
+                  <button className="row" key={n} onClick={f}>
+                    {n}
+                    <ChevronRight size={17} />
+                  </button>
+                ))}
+              </>
+            )}
+            {screen === "photo" && (
+              <>
+                <h2>Photo mode</h2>
+                <Atmosphere prefs={prefs} change={change} />
+                <p>Drag to orbit · Scroll to zoom</p>
+                <button onClick={() => game.current.capture()}>
+                  Save photograph
+                </button>
+              </>
+            )}
+            {screen === "map" && (
+              <>
+                <h2>{regionById(game.current.region).name}</h2>
+                {game.current.roads ? (
+                  <>
+                    <GeoMap large roads={game.current.roads} lakes={game.current.lakes} hud={hud} />
+                    <p>
+                      Gold arrow · Your vehicle. Map data © OpenStreetMap
+                      contributors (ODbL).
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <RoadMap large hud={hud} route={game.current.route} />
+                    <p>Gold arrow · Your vehicle　 Green dot · Start</p>
+                  </>
+                )}
+              </>
+            )}
+            {screen === "regions" && (
+              <>
+                <h2>Free Roam</h2>
+                <p>Choose where to drive.</p>
+                {regions.map((r) => (
+                  <button
+                    className="row region"
+                    key={r.id}
+                    aria-label={r.name}
+                    onClick={() => openGame("drive", false, r.id)}
+                  >
+                    <span>
+                      <strong>{r.name}</strong>
+                      <small>{r.detail}</small>
+                    </span>
+                    <ChevronRight size={17} />
+                  </button>
+                ))}
+              </>
+            )}
+            {screen === "credits" && (
+              <>
+                <h2>Credits</h2>
+                <p>Horizon Velocity · Alpine Frontier</p>
+                <p>
+                  Built with Three.js, Rapier, React and Lucide. Original
+                  generated menu artwork and synthesized engine audio.
+                </p>
+                <p>
+                  Ferrari 458 Italia by vicent091036, adapted for wheel
+                  animation and paint. Licensed under CC BY 4.0. Environment
+                  textures and HDRI from Poly Haven.{" "}
+                  <a
+                    href="https://creativecommons.org/licenses/by/4.0/"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    License
+                  </a>
+                </p>
+                <p>
+                  Pokhara region: map data © OpenStreetMap contributors,
+                  available under the Open Database Licence (ODbL). Elevation:
+                  Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus
+                  Defence and Space GmbH 2014-2018, provided under COPERNICUS
+                  by the European Union and ESA.{" "}
+                  <a
+                    href="https://www.openstreetmap.org/copyright"
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    OSM copyright
+                  </a>
+                </p>
+              </>
+            )}
+          </article>
+        </div>
+      )}
+    </main>
+  );
+}
+createRoot(document.getElementById("root")).render(<App />);

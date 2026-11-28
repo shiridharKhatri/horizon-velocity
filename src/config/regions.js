@@ -1,0 +1,29 @@
+// Drivable regions. "procedural" regions are generated in code; "geo" regions are built
+// from real geographic data by `npm run build:region <id>` (see docs/GEODATA.md).
+export const regions = Object.freeze([
+  {
+    id: 'alpine',
+    name: 'Alpine Frontier',
+    kind: 'procedural',
+    detail: 'Fictional mountain circuit · races available'
+  },
+  {
+    id: 'pokhara',
+    name: 'Pokhara · Phewa Lake',
+    kind: 'geo',
+    detail: 'Nepal · real roads, buildings and terrain',
+    manifest: '/regions/pokhara/manifest.json',
+    // Region origin and extent used by the build pipeline.
+    origin: { lat: 28.2135, lon: 83.952 },
+    size: 3000,
+    chunk: 500,
+    resolution: 5, // terrain grid spacing in metres
+    dem: {
+      source: 'https://copernicus-dem-30m.s3.amazonaws.com/Copernicus_DSM_COG_10_N28_00_E083_00_DEM/Copernicus_DSM_COG_10_N28_00_E083_00_DEM.tif',
+      name: 'Copernicus DEM GLO-30, tile N28 E083'
+    },
+    osm: 'data/raw/pokhara-osm.json'
+  }
+])
+
+export const regionById = id => regions.find(r => r.id === id) ?? regions[0]

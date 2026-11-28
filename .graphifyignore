@@ -1,0 +1,7 @@
+# Vendored/minified or binary assets: no useful graph content
+public/draco/
+*.jpg
+*.png
+*.mp3
+*.glb
+*.hdr

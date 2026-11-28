@@ -1,0 +1,12 @@
+[{
+  "name":"Ferrari 458 Italia",
+  "author":"vicent091036",
+  "file":"/assets/cars/ferrari-458/model.glb",
+  "source":"https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb",
+  "creatorPage":"https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6",
+  "license":"CC BY 4.0",
+  "licenseRecord":"https://github.com/mrdoob/three.js/issues/23089",
+  "licenseURL":"https://creativecommons.org/licenses/by/4.0/",
+  "attribution":"Ferrari 458 Italia by vicent091036 via Three.js. Runtime adaptations include physics rigging, paint, lights and glass.",
+  "status":"bundled"
+}]

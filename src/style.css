@@ -1,0 +1,492 @@
+* {
+  box-sizing: border-box;
+}
+:root {
+  --ink: #f2f1ec;
+  --muted: #a9aea8;
+  --line: #ffffff26;
+  --accent: #f0b648;
+  --panel: #12171acc;
+  --display: "Barlow Condensed", "Arial Narrow", sans-serif;
+}
+body {
+  font:
+    15px "Barlow",
+    "Helvetica Neue",
+    Arial,
+    sans-serif;
+  color: var(--ink);
+  background: #101416;
+}
+button,
+input,
+select {
+  font: inherit;
+}
+button {
+  cursor: pointer;
+  color: inherit;
+  border: 0;
+  background: none;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+main,
+.scene,
+.front,
+.overlay {
+  position: fixed;
+  inset: 0;
+}
+.scene canvas {
+  display: block;
+}
+.gameTop,
+.brand,
+.panelTop,
+.launch,
+.row {
+  display: flex;
+  align-items: center;
+}
+.brand {
+  gap: 13px;
+  font-size: 17px;
+  font-weight: 800;
+  font-style: italic;
+  letter-spacing: -0.6px;
+}
+.brand strong {
+  font-weight: 350;
+}
+.brand > i {
+  display: flex;
+  gap: 3px;
+  transform: skew(-22deg);
+}
+.brand b {
+  width: 6px;
+  height: 20px;
+  background: var(--accent);
+}
+.brand b:first-child {
+  height: 13px;
+  align-self: flex-end;
+}
+.navHUD small,
+article > small,
+.gauge small {
+  font:
+    600 10px/1.3 ui-monospace,
+    Menlo,
+    monospace;
+  letter-spacing: 1.6px;
+}
+.launch {
+  display: inline-flex;
+  gap: 28px;
+  background: var(--accent);
+  color: #15130e;
+  font-size: 14px;
+  font-weight: 700;
+  padding: 16px 23px;
+  min-height: 50px;
+}
+.launch:hover {
+  background: #ffcb6a;
+}
+
+/* Front end: live scene behind a left-anchored menu column. */
+.front {
+  display: grid;
+  grid-template-columns: minmax(300px, 34vw) 1fr minmax(240px, 22vw);
+  grid-template-rows: auto 1fr auto;
+  padding: clamp(18px, 3vw, 48px) clamp(20px, 3.6vw, 64px) 0;
+  /* Legibility scrim behind the menu column, like a photo darkened on one side. */
+  background: linear-gradient(90deg, #0b0e10e6 0%, #0b0e10a8 26%, #0b0e1000 52%),
+    linear-gradient(0deg, #0b0e10c0 0%, #0b0e1000 22%);
+}
+.frontTop {
+  grid-column: 1 / -1;
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+}
+.driver {
+  display: grid;
+  justify-items: end;
+  gap: 2px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.driver span:first-child {
+  font: 600 11px var(--display);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+}
+.driver strong {
+  color: var(--ink);
+  font: 600 20px var(--display);
+}
+.mainMenu {
+  grid-column: 1;
+  align-self: center;
+  display: grid;
+  border-left: 1px solid var(--line);
+}
+.mainMenu button {
+  position: relative;
+  text-align: left;
+  padding: 10px 0 10px 26px;
+  display: grid;
+  color: #c9ccc6;
+  transition: color 0.15s, padding 0.2s;
+}
+.mainMenu button::before {
+  content: "";
+  position: absolute;
+  left: -2px;
+  top: 14px;
+  bottom: 14px;
+  width: 3px;
+  background: var(--accent);
+  transform: scaleY(0);
+  transition: transform 0.18s;
+}
+.mainMenu .label {
+  font: 600 clamp(34px, 3.9vw, 62px) / 0.95 var(--display);
+  text-transform: uppercase;
+  letter-spacing: 0.01em;
+}
+.mainMenu .detail {
+  font-size: 14px;
+  color: var(--muted);
+  max-height: 0;
+  opacity: 0;
+  overflow: hidden;
+  transition: max-height 0.2s, opacity 0.2s, margin 0.2s;
+}
+.mainMenu button.on {
+  color: #fff;
+  padding-left: 32px;
+}
+.mainMenu button.on::before {
+  transform: scaleY(1);
+}
+.mainMenu button.on .detail {
+  max-height: 24px;
+  opacity: 1;
+  margin-top: 6px;
+}
+.mainMenu button:focus-visible {
+  outline: none;
+}
+.carSheet {
+  grid-column: 3;
+  align-self: end;
+  margin-bottom: 26px;
+  padding: 18px 20px;
+  background: var(--panel);
+  border-top: 2px solid var(--accent);
+  backdrop-filter: blur(10px);
+}
+.carSheet small {
+  font: 600 11px var(--display);
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.carSheet h3 {
+  margin: 4px 0 12px;
+  font: 600 26px/1.05 var(--display);
+}
+.carSheet dl {
+  margin: 0;
+  display: grid;
+  gap: 6px;
+}
+.carSheet dl div {
+  display: flex;
+  justify-content: space-between;
+  font-size: 13px;
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+.carSheet dt {
+  color: var(--muted);
+}
+.carSheet dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+.prompts {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 26px;
+  height: 52px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--muted);
+}
+.prompts button {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--muted);
+}
+.prompts button:first-of-type {
+  margin-left: auto;
+}
+.prompts button:hover {
+  color: var(--ink);
+}
+kbd {
+  display: inline-block;
+  min-width: 22px;
+  padding: 2px 6px;
+  margin-right: 3px;
+  border: 1px solid #ffffff4a;
+  border-bottom-width: 2px;
+  font: 600 12px var(--display);
+  text-align: center;
+  color: var(--ink);
+}
+.overlay {
+  display: grid;
+  place-items: center;
+  background: #0910158c;
+  backdrop-filter: blur(6px);
+}
+article {
+  width: min(440px, 94vw);
+  max-height: 92dvh;
+  overflow: auto;
+  background: #192023f5;
+  border: 1px solid #53605f;
+  padding: 26px;
+}
+.panelTop {
+  justify-content: space-between;
+  border-bottom: 1px solid #475251;
+  padding-bottom: 18px;
+  margin-bottom: 24px;
+}
+.panelTop .brand {
+  font-size: 13px;
+}
+h2 {
+  font-size: 38px;
+  letter-spacing: -2px;
+  margin: 14px 0 20px;
+}
+article p {
+  line-height: 1.55;
+  color: #d2d9d4;
+}
+label,
+.row,
+dl div {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 0;
+  border-bottom: 1px solid #394542;
+}
+.row {
+  width: 100%;
+}
+select,
+article > button:not(.launch) {
+  background: #354039;
+  color: white;
+  padding: 9px;
+  border: 0;
+}
+input {
+  accent-color: #f2c371;
+}
+.tabs {
+  display: flex;
+  gap: 16px;
+}
+.tabs button {
+  padding: 8px 0;
+}
+.tabs .active {
+  border-bottom: 2px solid #f2c371;
+}
+.side {
+  place-items: end start;
+  padding: 30px;
+  pointer-events: none;
+  background: none;
+  backdrop-filter: none;
+}
+.side article {
+  pointer-events: auto;
+}
+.gameTop,
+.navHUD,
+.gauge,
+.raceHUD,
+.debug {
+  position: fixed;
+  background: #121c20bc;
+  padding: 14px;
+}
+.gameTop {
+  top: 20px;
+  left: 20px;
+  gap: 25px;
+}
+.navHUD {
+  bottom: 22px;
+  left: 22px;
+  text-align: center;
+}
+.minimap {
+  display: block;
+  width: 150px;
+  height: 112px;
+}
+.atlas {
+  width: 100%;
+  height: 32vh;
+}
+.gauge {
+  right: 22px;
+  bottom: 22px;
+  text-align: right;
+}
+.gauge strong {
+  font-size: 58px;
+  letter-spacing: -4px;
+}
+.gauge small,
+.gauge meter {
+  display: block;
+  width: 100%;
+}
+.debug {
+  right: 20px;
+  top: 10px;
+}
+.raceHUD {
+  top: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: baseline;
+  gap: 18px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.06em;
+  font-size: 13px;
+}
+.raceHUD b {
+  font-size: 30px;
+  font-weight: 700;
+  letter-spacing: 0;
+}
+.raceHUD b small {
+  font-size: 14px;
+  opacity: 0.6;
+}
+.countdown {
+  position: fixed;
+  top: 38%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: clamp(80px, 14vw, 180px);
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  text-shadow: 0 4px 30px #000a;
+  pointer-events: none;
+}
+article h3 {
+  margin: 22px 0 4px;
+  font-size: 18px;
+  font-weight: 600;
+}
+.standings {
+  list-style: none;
+  padding: 0;
+  margin: 6px 0 16px;
+  font-variant-numeric: tabular-nums;
+}
+.standings li {
+  display: grid;
+  grid-template-columns: 44px 1fr auto;
+  padding: 9px 0;
+  border-bottom: 1px solid #ffffff1f;
+}
+.standings li.you {
+  color: #f0bd52;
+}
+@media (max-width: 760px) {
+  .front {
+    grid-template-columns: 1fr;
+    grid-template-rows: auto 1fr auto auto;
+    padding: 16px 16px 0;
+    background: linear-gradient(0deg, #0b0e10f0 0%, #0b0e10a0 55%, #0b0e1060 100%);
+  }
+  .mainMenu,
+  .carSheet {
+    grid-column: 1;
+  }
+  .carSheet {
+    margin: 12px 0;
+  }
+  .prompts span {
+    display: none;
+  }
+  .driver strong {
+    font-size: 16px;
+  }
+}
+@media (max-height: 590px) {
+  .mainMenu .label {
+    font-size: 30px;
+  }
+  .mainMenu button {
+    padding-top: 4px;
+    padding-bottom: 4px;
+  }
+  .launch {
+    min-height: 36px;
+    padding: 9px 16px;
+  }
+}
+.gauge .damage {
+  display: block;
+  margin-top: 6px;
+  color: #ff9a6b;
+}
+.row.region {
+  text-align: left;
+  justify-content: space-between;
+}
+.row.region strong,
+.row.region small {
+  display: block;
+}
+.row.region strong {
+  font: 600 24px var(--display);
+  text-transform: uppercase;
+}
+.row.region small {
+  color: var(--muted);
+  margin-top: 2px;
+}
+.navHUD .osm {
+  display: block;
+  margin-top: 6px;
+  font-size: 8px;
+  letter-spacing: 0.04em;
+  opacity: 0.75;
+}

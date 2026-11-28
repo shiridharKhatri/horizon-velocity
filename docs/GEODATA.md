@@ -1,0 +1,116 @@
+# Real-world regions (geodata pipeline)
+
+Horizon Velocity can build drivable regions from real geographic data. The first one is
+**Pokhara · Phewa Lake, Nepal**: a 3 × 3 km area around Lakeside and the east shore of
+Phewa Lake, with the Annapurna range visible on the horizon.
+
+## Data sources and licences
+
+| Data | Source | Licence | Attribution shown in game |
+|---|---|---|---|
+| Roads, buildings, lakes, streams, land cover | OpenStreetMap via the Overpass API | ODbL 1.0 | "© OpenStreetMap contributors" under the minimap, on the full map and in Credits |
+| Elevation | Copernicus DEM GLO-30, tile N28 E083 (AWS Open Data, Cloud-Optimized GeoTIFF) | Copernicus DEM licence, free worldwide use with attribution | Full Copernicus/DLR/Airbus credit in Credits |
+| Terrain, asphalt, rock and twig textures; HDRI sky | Poly Haven | CC0 | Credits |
+
+The machine-readable record is `sources` in `public/regions/<id>/manifest.json`, including
+the OSM data timestamp. Generated region files are a **derived database** of OSM data:
+anyone redistributing them must keep the ODbL attribution and licence.
+No Google Maps, Google Earth or Street View data is used.
+
+Raw downloads are kept in `data/raw/`, which is git-ignored:
+- the Overpass query and its result
+- cached DEM windows
+
+## Coordinate system
+
+`src/geo/projection.js` holds the shared projection, used by the pipeline, the runtime and the tests.
+
+- **Projection:** a local tangent plane on the WGS84 ellipsoid, centred on the region origin (Pokhara: 28.2135° N, 83.952° E).
+- **Axes:** +x is east, +z is south (north is −z), and y is metres above mean sea level, taken directly from the DEM (EGM2008 geoid).
+- **Accuracy:** across 3 km it agrees with great-circle distance to better than 0.1%, which a unit test checks. That is far below the DEM's own ±4 m accuracy.
+- **Shared by everything:** terrain, roads, buildings, water and Rapier colliders all use the same coordinates.
+- **Floating origin:** each region has its own origin, which keeps coordinates under ±2 km for this 3 km region. 32-bit precision there is better than a millimetre. Rebasing the origin while driving is *not* implemented. It will be needed for regions longer than about 10 km, such as the Prithvi Highway; those should be split into regions or get runtime rebasing.
+
+## Pipeline: `npm run build:region pokhara`
+
+`scripts/geo/build-region.mjs`, using `osm.mjs` and `dem.mjs`. The region settings are in `src/config/regions.js`.
+
+1. **OSM input:** Overpass JSON (`out geom`) or a GeoJSON FeatureCollection. Multipolygon members are joined into rings; Phewa Lake keeps its island as a hole. OSM PBF is **not** read directly yet: convert it to GeoJSON first, for example with `osmium export`.
+2. **DEM input:** any Cloud-Optimized GeoTIFF, as a local file or an HTTPS URL. Only the needed pixel window is fetched, using HTTP range requests, and then cached. Sampling is bicubic.
+3. **Terrain grid:** 5 m resolution, 601 × 601 samples.
+4. **Lakes:** the water level is the median DEM height inside the outline. The bed is lowered 3 m so a car that drives in sinks; the game then puts it back on the nearest road.
+5. **Roads:**
+   - Densified to 4 m, with a height profile smoothed along the road (±40 m).
+   - **Junctions:** roads that share an OSM node are given one agreed height there. Each road's profile is corrected toward its junction heights (smoothed, with the junction re-pinned exactly). Before this, profiles disagreed by up to 6 m.
+   - The terrain is flattened under the carriageway plus one grid cell; where roads overlap, the nearest centreline decides.
+   - **Banks:** the verge may rise or fall at most 1:2.75 (about 20°) beyond the flattened zone, lakesides included.
+   - Bridges (`bridge=*`) keep a straight deck between their ends and get their own collider.
+6. **Buildings:** each footprint is extruded from the lowest ground under it, with walls continuing 0.6 m below so no side floats. Heights come from `height` or `building:levels` where tagged.
+7. **Vegetation:** pines are scattered densely in mapped forest, sparsely in scrub, and procedurally on steep open slopes. None are placed on roads, buildings, water or fields.
+8. **Terraces:** farmland on slopes steeper than about 4° is stepped into 2.2 m benches.
+9. **Output:** `public/regions/pokhara/`
+   - `manifest.json`: bounds, spawn, lakes, streams, roads for the map, sources, approximations, stats
+   - `chunks/<cx>_<cz>.json`: 6 × 6 chunks of 500 m, each with heights, a surface mask, road runs, buildings and trees
+   - `distant.bin`: the whole 1° DEM tile at about 330 m resolution, for the horizon
+
+## Runtime: `src/engine/geoworld.js`
+
+| Feature | Implementation |
+|---|---|
+| Chunk streaming | Asynchronous fetch within 950 m (at most 2 at once), unloaded beyond 1250 m, GPU buffers disposed |
+| Colliders | Activated within 620 m and dropped beyond 760 m: Rapier heightfield terrain, convex-hull buildings, cylinder tree trunks, trimesh bridge decks. Road surfaces are the flattened terrain, so the road you see and the road you drive on match by construction |
+| Level of detail | Two levels: 5 m chunks near the player, the ~330 m DEM mesh for everything else. The far mesh is sunk under the detailed region, and chunk skirts hide seams |
+| Earth curvature | Distant terrain drops by d²/2R, about 125 m at 40 km |
+| Depth precision | Real regions use a reversed depth buffer with a 90 km far plane |
+| Roads | Asphalt, concrete and gravel materials by OSM `surface`; centre and edge lines on primary, secondary and tertiary roads |
+| Buildings | Plaster colours common in Pokhara, window bays per 3 m floor, roller-shutter shop fronts at street level, grime near the ground |
+
+## What is real and what is approximated
+
+**From data:**
+- road centrelines, curvature, junctions, classes and (where tagged) surface
+- building footprints
+- the Phewa Lake outline and island
+- streams
+- forest, scrub and farmland areas
+- all terrain heights
+
+**Approximated:** the manifest's `approximations` field records these.
+- About 99% of buildings have no height tag in OSM and get 1–5 floors estimated from footprint area.
+- Untagged roads are assumed asphalt; widths are per-class defaults.
+- Terraces, lake depth and trees outside mapped forest and scrub are procedural.
+- All trees use the same pine model. Chir pine does grow in these hills, but the broadleaf species are not represented.
+- Copernicus GLO-30 is a *surface* model: canopy and roofs are partly baked into the heights. Roads are flattened, but forest areas can sit a few metres high.
+- Building facades, roofs and shop fronts are procedural. Individual buildings are not modelled.
+- Not yet built: road signs, utility poles, retaining walls (beyond terrace steps) and bridge railings.
+
+## Verification (`npm run verify:region pokhara`)
+
+Measured on the current build:
+
+| Check | Result |
+|---|---|
+| Road points vs OSM ways | max 0.007 m over 3,084 samples |
+| Road crossfall (height change across the carriageway) | median 0.15%, 95th percentile 4.6% |
+| Height change across junctions (over 6 m) | median 0.21 m, 95th percentile 0.52 m (before the junction fix: 0.67 m and 1.82 m) |
+| Bank slope 1–8 m beside the road edge | median 15%, 95th percentile 40% (before: 146%); the remaining outliers are mostly two roads at different heights running close together, e.g. switchbacks |
+| Building corners above ground | 0 of 21,852 |
+| Terrain vs DEM outside shaped areas | median 0.00 m, 99th percentile 3.25 m (the 99th includes road verges blended back to the hillside) |
+| World Peace Pagoda (28.2014 N, 83.9447 E) | 1,102 m in game; published elevation about 1,100 m |
+| Highest point in the distant terrain | 8,046 m (Annapurna I is 8,091 m; 330 m cells smooth the summit) |
+| Phewa Lake surface | 794.5 m from Copernicus GLO-30. The often-quoted 742 m is an older figure; current global DEMs place the surface near 793–795 m |
+
+Browser test `tests/pokhara.spec.js`:
+- **What it checks:** the region loads on Lakeside Road, the car drives, R resets onto the nearest road, chunks stream in and out, and the OSM attribution is shown.
+- **Frame profile:** headless Chromium, WebGPU, 1920×1080, Medium preset, driving.
+  - **Before tree LOD:** 51 FPS mean, 4.05 M triangles.
+  - **After tree LOD:** 57.5 FPS mean, p95 16.8 ms, 270 draws, 2.9 M triangles, 12 chunks loaded.
+
+## Adding a region
+
+1. Add an entry to `src/config/regions.js`: origin, size (a multiple of `chunk`), DEM tile URL and OSM file path.
+2. Fetch OSM for the bounding box (see `data/raw/pokhara.overpassql`, and use a public mirror if the main server is busy), or export GeoJSON.
+3. Run `npm run build:region <id>`.
+4. The region appears automatically in Free Roam → region list.
+
+Planned: Kathmandu Valley, Prithvi Highway, BP Highway, Nagarkot, Mustang and Chitwan. Long corridors such as the highways need runtime origin rebasing and multi-tile DEM reads first.

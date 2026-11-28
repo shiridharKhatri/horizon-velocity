@@ -1,0 +1,180 @@
+# Progress
+
+Spec: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Knowledge graph: `graphify-out/` (query with `graphify query "<q>" --budget 600`).
+
+## Audit — 2026-11-28 (handoff from Codex)
+
+Environment: Node 22.19.0, npm 10.9.3, Vite 8.4, Three 0.187 (WebGPURenderer), Rapier 0.21, React 19.3.
+
+| Check | Result |
+|---|---|
+| `npm test` (Vitest) | 19/19 pass after M5 (car, input, physics, state, race/track/AI) |
+| `npm run build` | Passes. Warnings only: lucide `"use client"` directive. Main chunk `game-*.js` is 5.0 MB unminified-size on disk |
+| Playwright, Chromium | 5/5 pass after M5: adds circuit race (countdown, position HUD, reset on route, back to menu) |
+| Race frame profile (Chromium, 1080p, Medium, 4 cars) | 58.3 FPS mean, p95 16.7 ms, 315 draws, 2.14 M triangles (before distance culling: 56.7 FPS, 464 draws, 3.2 M) |
+| Measured frame profile (Chromium, 1920×1080, Medium, WebGPU) | 60.0 FPS, mean 16.67 ms, p95 16.8 ms, 161 draws, 1.06 M triangles, 58 forest cells, peak 158 km/h |
+| Playwright, WebKit | Not run: WebKit browser not installed (`npx playwright install webkit`) |
+| Manual check in browser | Menu, free roam, Ferrari GLB, HUD, minimap render; no console errors |
+
+Running browser tests needs the cached Chromium build (the pinned 1255 build is not installed):
+```bash
+PLAYWRIGHT_CHROMIUM_EXECUTABLE="$HOME/Library/Caches/ms-playwright/chromium-1254/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npx playwright test --project=chromium
+```
+
+## Road banks and junctions (Pokhara) — 2026-11-28
+- **Bank slope limit:** beside every road the terrain now rises or falls at most 1:2.75 (about 20°) beyond the flattened verge, lakesides included. 95th-percentile bank slope went from 146% to 40%.
+- **Junction heights reconciled:** 259 shared OSM nodes, where profiles previously disagreed by up to 6 m. The change in height across junctions went from a 0.67 m to a 0.21 m median. The hillside spot that stranded the car is now an even 4% grade, and the car drives away at 52 km/h.
+- **Where roads overlap, the nearest centreline decides the surface.** Previously, side streets could overwrite the main road.
+- **Chase camera locked to the car:** easing its position let uneven frame times shake the car by 3–6 cm. Measured A/B under identical conditions: eased 3.4–5.8 cm, locked 0.2–0.3 cm. This reverses my earlier "camera wasn't the cause" conclusion, which was measured with frame timing that was too even.
+- `npm run verify:region` now also reports bank slope and junction height steps.
+
+## Car jitter fix — 2026-11-28
+
+Measured in the live scene, then fixed:
+- **Parked car rocking and creeping** (6–7 cm of drift; one wheel lifting on uneven ground). The low-speed hold and anti-creep forces acted at the tyre contact patch, below the centre of mass, so each correction also tipped the body. They now act at centre-of-mass height near standstill, blending back to the contact patch with speed so normal weight transfer is kept. Static friction now engages with 3 or more wheels down.
+- **Camera stepping up to 11 cm per frame while parked**: its collision ray also hit the terrain and snapped in and out. Terrain is now excluded (ground clearance already handles it), and the pull-in is eased out.
+- **Physics engine crash** (`RuntimeError: unreachable`) when a chunk's collider was built before its data had loaded. Now only finished chunks get colliders, and pending loads are awaited.
+- **Wheel rays hit sensor volumes** (breakable marker posts) and bumped the car. Sensors are now excluded.
+- **Result:** parked drift is 0.7 mm in both regions; on-screen shake while driving is 0.3 mm (Alpine) and 0.8 mm (Pokhara) at the 95th percentile, even with frames deliberately made uneven. Covered by `tests/jitter.spec.js`.
+- **Known issue:** on hillside roads in Pokhara, the bank beside the tarmac can rise at about 34° within a metre. That's a 5 m terrain grid artifact. A wheel that strays onto it lifts the car.
+
+## Pokhara fixes after first play-test — 2026-11-28
+
+Bugs found by inspecting the live scene (dev-only `globalThis.__hv` handle) and fixed:
+- **No tree crowns**: the vertex wind-sway node corrupted instanced crowns created after the first frame (streamed chunks). They rendered as fragments in the sky, and their shadows made dark blobs on the ground. Wind is now off in streamed regions; trees get explicit chunk culling spheres, and the two crown LODs are separate meshes instead of swapping geometry.
+- **Black roads**: road strips came out fully shadowed under the cascaded sun shadows. Root cause not found; roads in streamed regions now skip sun-shadow sampling (known issue). Roads are also rebuilt as indexed strips.
+- **Reversed depth buffer removed** (it was a suspect); real regions use a 0.5 m near plane instead.
+- **Lake**: darker green-blue water with weaker sky reflection.
+- **New: `?at=lat,lon,heading`** URL parameter starts the car at real coordinates in Pokhara.
+- Pokhara profile with forests now drawn: 39.5 FPS mean at 1080p Medium. This was measured with the browser pane also running the game, so it is low; it needs a clean re-measure.
+
+## Real-world Nepal: Pokhara region — 2026-11-28
+
+**Playable now:** Free Roam → **Pokhara · Phewa Lake**. Sources, coordinates, licences and limitations are documented in [docs/GEODATA.md](docs/GEODATA.md).
+
+- **Data:**
+  - OpenStreetMap for a 3 × 3 km box around Lakeside, fetched via Overpass. OSM data timestamp 2026-07-28; licence ODbL.
+  - Copernicus DEM GLO-30, tile N28 E083, read as HTTP range windows from a Cloud-Optimized GeoTIFF on AWS Open Data.
+- **Pipeline** (`npm run build:region pokhara`, then `npm run verify:region pokhara`):
+  - Local tangent-plane projection on WGS84 (`src/geo/projection.js`), shared by the pipeline, the runtime and the tests.
+  - 5 m terrain grid; roads laid into the terrain with smoothed height profiles; bridges as separate decks.
+  - Phewa Lake from its multipolygon, island included, with a 3 m-deep bed.
+  - Terraced farmland on slopes.
+  - 4,019 extruded buildings: OSM heights where tagged, area-based estimates otherwise.
+  - 51,529 trees: 93% inside mapped forest or scrub.
+  - Output: 36 streamed chunks of 500 m (5.1 MB) plus a distant DEM horizon reaching Annapurna.
+- **Runtime** (`src/engine/geoworld.js`):
+  - Chunks load asynchronously within 950 m and unload beyond 1,250 m.
+  - Colliders are active within 620 m: heightfield terrain, convex-hull buildings, tree trunks, bridge decks.
+  - Two levels of detail for terrain (5 m chunks plus the far DEM) and for trees.
+  - Earth curvature on the horizon, reversed depth buffer.
+  - Road materials by surface, with markings; Pokhara-style concrete-frame facades with shop shutters; roof parapets; animated lake water.
+  - Reset puts the car on the nearest road; driving into the lake also returns it to the nearest road.
+- **Game:**
+  - Region picker under Free Roam; the engine rebuilds when the region changes, and the chosen region is saved.
+  - North-up road-network minimap and full map, with OSM attribution in the HUD and Credits.
+  - The chase camera now collides with buildings and other solid objects.
+- **Verified:**
+  - Roads within 7 mm of OSM; no floating buildings.
+  - World Peace Pagoda at 1,102 m (published about 1,100 m).
+  - 27 unit tests and 6 Chromium browser tests pass, including the new Pokhara test.
+- **Performance:** Pokhara averages 57.5 FPS at 1080p on Medium in headless Chromium.
+- **Not yet built:**
+  - road signs, utility poles, retaining walls, bridge railings, street furniture
+  - broadleaf tree species
+  - reading OSM PBF directly (use GeoJSON)
+  - runtime floating-origin rebasing (needed for regions longer than about 10 km)
+  - races in real regions
+  - Kathmandu, highways, Mustang and the other planned regions
+
+## Realism pass — 2026-11-28 (after user feedback: physics, graphics, menu, crashes)
+
+**Physics: replaced Rapier's built-in vehicle controller with our own tyre model** (`src/engine/physics.js`, tune in `src/config/handling.js`):
+- Each wheel has a raycast spring and damper (separate bump and rebound damping), plus anti-roll bars per axle.
+- Tyre grip follows a simplified Pacejka curve and depends on load. Braking/acceleration and cornering share one grip budget, so a handbraked rear tyre slides.
+- Real torque curve, 7-speed automatic with shift time, aerodynamic drag and downforce.
+- Steering lock shrinks with speed. Traction control and stability assist act on rear-tyre slip only, and the stability assist fades in gradually so it cannot overcorrect.
+- Parked cars hold with an automatic brake and static friction.
+- Headless measurements (`node scripts/probe-handling.mjs`): 0–100 km/h in 3.9 s, about 312 km/h top speed, 37 m from 100 km/h to 0, 0.9 g at full steer, 1.6° body roll, 1.5° brake dive, 3–4° slip at the limit. No spin at full steer and full throttle at 150 km/h.
+- **Crashes:** contact-force events report the impact point and severity.
+  - The car dents around the impact (vertex deformation on a private copy of the mesh), and glass shatters above 13 m/s.
+  - Sparks (bright enough to glow), debris and glass shards fly off; there's a synthesized impact sound and camera shake.
+  - Damage reduces engine power by up to 35%. Starting a new session repairs the car.
+- Trees and rocks now have colliders (cylinder trunks, rounded boxes for boulders). Roadside marker posts break off as loose physics bodies.
+
+**Camera** (`src/engine/camera.js`): the chase camera follows the car's heading with a speed-dependent lag instead of copying chassis pitch and roll. Field of view widens with speed, the camera stays above the terrain, and the hood and bumper views are rigidly mounted.
+
+**Rendering** (`src/engine/render.js`):
+- Post-processing chain: GTAO ambient occlusion (denoised on Ultra) → bloom (High and above) → ACES filmic tone mapping → grade and vignette → FXAA.
+- Cascaded shadow maps (2–3 cascades by preset); trees cast shadows within range.
+- Lighting rebalanced so most fill comes from the HDRI rather than a flat hemisphere light.
+
+**Environment:**
+- Terrain node material: grass/rock blend by slope, snow on high faces, noise-based colour variation, bump detail on mountains.
+- Ridged-noise mountain ranges; the distant mesh now blends under the playable terrain with no gap.
+- New pine geometry: 16 branch whorls using the scanned twig texture, crown-shaped normals, per-tree colour, wind sway.
+- Instanced grass field around the camera (`src/engine/grass.js`) with wind, dithered fade-out and density per preset.
+
+**Front end:** the live 3D scene with the car on a cinematic orbit replaces the static `pass.jpg` poster. The menu is a vertical list in condensed type (Barlow from Google Fonts), navigable with arrow keys and Enter, with a car spec sheet and a control-hint bar. The minimap checkpoint marker is fixed.
+
+**Measured performance** (headless Chromium, WebGPU, 1920×1080, driving):
+
+| Preset | FPS (mean) | p95 frame ms | Draws | Triangles |
+|---|---|---|---|---|
+| Medium | 55 | 33 | ~250 | 1.9 M |
+| High | 30–60 (varies between runs) | 17–50 | ~330 | 2.5 M |
+| Ultra | ~30 | 50 | ~340 | 2.8 M |
+
+Runs are noisy: anything else using the GPU, including the in-app browser pane running the game, roughly halves the numbers. Medium is the default and the balanced target; High and Ultra are below 60 FPS on this machine.
+
+Tests: 21 unit tests and 5 Chromium browser tests pass.
+
+### What still separates this from a GTA-class look
+- **Assets.** The trees are procedural cards and the rocks are icosahedrons. Photoscanned vegetation and rocks (Poly Haven: `fir_tree_01` is 7.8 M triangles, `boulder_01` 124 k) need offline processing into LODs and impostors before a browser can draw thousands of them. Blender, `gltfpack` and `gltf-transform` are not installed on this machine.
+- **World size.** The map is about 1.2 km² with one road loop. A real open world needs a road-network generator, streaming terrain tiles, towns and buildings.
+- **Damage.** Dents are vertex deformation on the visual mesh. Parts don't detach because the car model has no separate bumper, door or hood meshes.
+
+## Milestone status
+
+**M1 Playable foundation — done.** Rapier raycast vehicle with fixed 60 Hz step + interpolation, RWD/FWD/AWD config, auto gearbox, RPM, traction/stability assist, reverse, handbrake, reset, CCD barrier test. Keyboard + gamepad input with blur/visibility clearing. Chase camera. Speed/gear HUD.
+- Missing: camera collision, rebindable keys UI.
+
+**M2 Vehicle graphics — mostly done.** GLB loader with Draco, car manifest, inspector script (`scripts/inspect-car.mjs`), procedural Horizon GT fallback, wheel animation, brake/head lights (L), gloss/matte paint, Poly Haven HDRI, shadows scaled by preset, garage orbit preview.
+- Missing: carbon/chrome/etc. material presets in UI, LOD, steering-wheel animation, more cars.
+
+**M3 Open world — partial.** Catmull-Rom spline mountain circuit with shared render/physics geometry, guardrails, terrain, Poly Haven asphalt/grass/rock textures, instanced pine forest streamed in 110 m cells, off-road grip reduction.
+- Missing: bridges, tunnels, highways, buildings/props/streetlights, terrain chunk LOD, road signs.
+
+**M4 Immersion — partial.** Weather + time-of-day selectors (`atmosphere.js`), synthesized engine sound with RPM pitch, forest ambience, three camera views (chase/hood/bumper), photo mode with orbit + PNG capture.
+- Missing: rain particles/wet roads verification, cockpit interior view, photo-mode FOV/exposure/DOF, gear-shift/tire/wind/collision sounds.
+
+**M5 Racing — done (first pass), 2026-11-28.**
+- `src/gameplay/track.js`: arc-length lookup over the route (sample, curvature, lane offset, projection).
+- `src/gameplay/race.js`: ordered-gate races, so skipped gates don't count. Supports countdown, laps, lap times, standings and finish events. The time trial now uses it too.
+- `src/gameplay/opponents.js`: AI driver with curvature-based speed planning, braking lookahead, following, lane-change overtaking and stuck recovery.
+- `src/engine/rivals.js`: three rivals with kinematic Rapier bodies the player can hit, interpolated visuals, wheel spin/steer, and shadows/drawing turned off when far away.
+- `src/config/race.js`: laps, grid, roster, per-rival pace and Easy/Medium/Hard difficulty.
+- Alpine Circuit: 3 laps, 3 s countdown, player starts P4 behind three rivals. HUD shows position, lap and timer, with a marker on the next gate. Results screen lists standings, total time, best lap and personal-best flag.
+- R during a race resets onto the route at your current progress, so a reset cannot skip gates. In free roam R still resets to spawn.
+- `src/engine/car.js` caches each GLB once; extra car instances clone the parsed model instead of downloading and parsing again.
+- Saves now include difficulty, races, wins, best race and best lap, all validated.
+- Headless simulation on the real 1436 m route: all rivals finish 3 laps at every difficulty. Rival laps: Easy 56–58 s, Medium 53–54 s, Hard 51–52 s.
+- Missing: sprint mode, sector times, ghost car, rival collisions with each other (they avoid each other but have no physics between them), and vehicle unlocks (only one car exists).
+
+**M6 Interface — mostly done.** Main menu (Drive/Garage/Race/Settings/Credits), settings (preset, render scale, adaptive resolution, volume/mute, weather, hour, debug overlay), HUD, minimap + fullscreen map (M), pause, fullscreen.
+- Missing: RPM gauge, lap/position HUD, loading-screen polish, separate volume channels.
+
+**M7 Optimization/testing — started.** Debug overlay (FPS, frame ms, draws, triangles, cells, bodies, backend, resolution), adaptive resolution, measured profile above.
+- Missing: code splitting of the 5 MB game chunk, WebKit/Safari run, memory profiling.
+
+## Known issues
+1. **Menu background `public/assets/menu/pass.jpg` has no source/license record** in any manifest. Credits call it "original generated menu artwork", but nothing records how it was made. Confirm its origin or replace it before distribution.
+2. Ferrari 458 model is CC BY 4.0 (attribution recorded), but the license covers the model, not the Ferrari trademark. Fine for private development, not for publishing.
+3. Required docs missing: README, ARCHITECTURE, PERFORMANCE, TESTING.
+4. No git commits yet; everything is untracked.
+5. Garage paint and photo mode are not exercised by automated tests.
+7. Rivals use the full-detail Ferrari model (~720k triangles each with shadows). A low-poly LOD model would bring racing back to a steady 60 FPS.
+6. Engine is a flat `src/engine/` folder rather than the suggested subfolders. It works; restructure only if it grows.
+
+## Next milestone
+Polish M4 Immersion or start M7 optimization (rival LOD model, code-split the 5 MB game chunk). Before that, resolve known issues 1, 3 and 4.

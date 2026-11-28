@@ -1,0 +1,454 @@
+import RAPIER from "@dimforge/rapier3d-compat";
+import * as T from "three/webgpu";
+import { createPhysics } from "./physics.js";
+import { Input } from "./input.js";
+import { makeWorld } from "./world.js";
+import { makeGeoWorld } from "./geoworld.js";
+import { regionById } from "../config/regions.js";
+import { makeCar } from "./car.js";
+import { atmosphere } from "./atmosphere.js";
+import { MotorSound } from "./audio.js";
+import { checkpoints } from "../state.js";
+import { createTrack } from "../gameplay/track.js";
+import { createRace, updateRace, positionOf, standings } from "../gameplay/race.js";
+import { circuit, difficulties } from "../config/race.js";
+import { makeRivals } from "./rivals.js";
+import { createCameraRig } from "./camera.js";
+import { createRenderPipeline } from "./render.js";
+import { createGrass } from "./grass.js";
+import { createEffects } from "./effects.js";
+
+export async function createGame(host, settings, emit) {
+  const scene = new T.Scene(),
+    region = regionById(settings.region),
+    geo = region.kind === "geo",
+    // Real regions show peaks 30–45 km away. A reversed depth buffer broke shadow
+    // sampling (roads rendered black), so use a 0.5 m near plane instead: still sub-cm
+    // depth precision within 300 m of the camera.
+    camera = new T.PerspectiveCamera(56, 1, geo ? 0.5 : 0.12, geo ? 90000 : 4800);
+  const renderer = new T.WebGPURenderer({ antialias: true, alpha: false });
+  let climate,
+    grip = 1,
+    adaptiveScale = 1,
+    nextAdapt = 3,
+    physics,
+    world,
+    car,
+    input,
+    frame,
+    observer,
+    mode = "paused",
+    view = 0,
+    lit = false,
+    acc = 0,
+    last = 0,
+    hudTime = 0,
+    race = null,
+    rivals = null,
+    rivalsLoading = null,
+    playerS = 0,
+    orbit = 0.9,
+    zoom = 6,
+    clock = 0,
+    disposed = false,
+    frame_ = null,
+    grass = null,
+    effects = null,
+    wear = 0;
+  const audio = new MotorSound(),
+    q = new T.Quaternion(),
+    viewSize = new T.Vector2();
+  function dispose() {
+    disposed = true;
+    cancelAnimationFrame(frame);
+    observer?.disconnect();
+    input?.dispose();
+    rivals?.dispose();
+    audio.dispose();
+    climate?.dispose();
+    frame_?.dispose();
+    grass?.dispose();
+    effects?.dispose();
+    world?.dispose();
+    car?.dispose();
+    physics?.dispose();
+    renderer.domElement.remove();
+    renderer.dispose();
+  }
+  try {
+    await renderer.init();
+    renderer.toneMapping = T.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.92;
+    host.appendChild(renderer.domElement);
+    physics = await createPhysics();
+    world = geo
+      ? await makeGeoWorld(scene, physics, region)
+      : await makeWorld(scene, physics);
+    // Put the car where the region starts (the mapped road for real regions).
+    const home = () =>
+      world.spawn ? physics.reset(world.spawn) : physics.reset();
+    car = await makeCar();
+    scene.add(car.root);
+    const light = new T.DirectionalLight(0xffe4c5, 3.4);
+    light.shadow.camera.near = 1;
+    light.shadow.camera.far = 600;
+    // Low fill light: image-based lighting from the HDRI provides most of the ambient.
+    const ambient = new T.HemisphereLight(0xcde1ff, 0x5b5a40, 0.35);
+    scene.add(light, light.target, ambient);
+    climate = atmosphere(scene, light, ambient);
+    // Development-only inspection handle (stripped from production builds).
+    if (import.meta.env?.DEV) globalThis.__hv = { scene, camera, physics, get world() { return world }, get car() { return car } };
+    frame_ = createRenderPipeline(renderer, scene, camera, light);
+    grass = createGrass(scene, world.heightAt, world.grassAllowed);
+    effects = createEffects(scene);
+    const carVelocity = new T.Vector3(),
+      hitPoint = new T.Vector3(),
+      hitNormal = new T.Vector3();
+    // Collisions from the last physics step: dents, sparks, sound, shake, broken props.
+    function crashes() {
+      const events = physics.pose(1).events;
+      if (!events.length) return;
+      carVelocity.copy(physics.body.linvel());
+      const volume = settings.muted ? 0 : settings.volume;
+      for (const e of events) {
+        if (e.type === "hit") {
+          const at = world.breakMarker(e.handle, carVelocity);
+          if (!at) continue;
+          hitPoint.set(at.x, at.y, at.z);
+          effects.scatter(hitPoint, carVelocity);
+          audio.impact(4, volume);
+          wear = Math.min(1, wear + 0.004);
+          continue;
+        }
+        if (e.severity < 2.2) continue;
+        hitPoint.set(e.point.x, e.point.y, e.point.z);
+        hitNormal.set(e.normal.x, e.normal.y, e.normal.z);
+        for (const glass of car.impact(hitPoint, hitNormal, e.severity))
+          effects.shatter(glass, carVelocity);
+        effects.impact(hitPoint, carVelocity, e.severity);
+        audio.impact(e.severity, volume);
+        rig.shake(Math.min(0.3, e.severity * 0.018));
+        wear = Math.min(1, wear + e.severity * 0.006);
+        physics.setDamage(wear);
+        emit("crash", { severity: e.severity, damage: wear });
+      }
+    }
+    function resize() {
+      const w = host.clientWidth || innerWidth,
+        h = host.clientHeight || innerHeight;
+      renderer.setPixelRatio(
+        Math.min(devicePixelRatio, 1920 / w, 1080 / h) *
+          settings.scale *
+          adaptiveScale,
+      );
+      renderer.setSize(w, h);
+      if (camera.view?.enabled) camera.setViewOffset(w, h, -w * 0.2, h * 0.05, w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    function configure(s) {
+      settings = s;
+      adaptiveScale = 1;
+      resize();
+      frame_.configure(s.preset);
+      grass.setDensity(s.preset);
+      world.setShadowRange?.(frame_.shadowRange);
+      car.paint(s.paint, s.finish);
+    }
+    configure(settings);
+    observer = new ResizeObserver(resize);
+    observer.observe(host);
+    function action(key) {
+      if (mode === "drive" && key === "camera") {
+        view = (view + 1) % 3;
+        rig.cut();
+      }
+      else if (mode === "drive" && key === "reset") {
+        if (race) {
+          // Back onto the route at the current progress, facing the racing direction.
+          const at = track.sample(playerS, spot);
+          physics.reset({ position: { x: at.x, y: at.y + 0.8, z: at.z }, yaw: at.yaw });
+        } else if (world.nearestRoad)
+          physics.reset(world.nearestRoad(physics.pose(1).position));
+        else physics.reset();
+      } else if (key === "lights") {
+        car.lights((lit = !lit));
+      } else emit("action", key);
+    }
+    input = new Input(action);
+    const rig = createCameraRig(camera);
+    // Distance from the car to the first solid object along the line to the camera.
+    const clipRay = new RAPIER.Ray({ x: 0, y: 0, z: 0 }, { x: 0, y: 0, z: 1 });
+    function cameraClip(from, to) {
+      const dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+      const length = Math.hypot(dx, dy, dz) || 1;
+      Object.assign(clipRay.origin, { x: from.x, y: from.y, z: from.z });
+      Object.assign(clipRay.dir, { x: dx / length, y: dy / length, z: dz / length });
+      // Terrain is handled by the rig's ground clearance; testing it here as well made the
+      // camera snap in and out on slopes, which looked like the car jittering.
+      const hit = physics.world.castRay(clipRay, length, true, RAPIER.QueryFilterFlags.EXCLUDE_SENSORS, undefined, undefined, physics.body,
+        (c) => c.shape.type !== RAPIER.ShapeType.HeightField && c.parent() === null);
+      return hit ? hit.timeOfImpact : length;
+    }
+    const gates = checkpoints(world.route);
+    // Real regions have no race route yet; races run on Alpine Frontier.
+    const track = world.route.length ? createTrack(world.route) : null,
+      spot = {},
+      holdStill = { throttle: 0, brake: 0, steer: 0, handbrake: true },
+      racers = [],
+      playerRacer = { id: "player", s: 0, lane: 0, v: 0 },
+      reference = { height: 0.56, wheels: [-0.25, -0.25, -0.25, -0.25] };
+    const solo = {};
+    function finishRace() {
+      const r = race.racers.player;
+      if (race.kind === "trial") emit("finish", r.finish);
+      else
+        emit("raceFinish", {
+          kind: "circuit",
+          time: r.finish,
+          position: positionOf(race, "player"),
+          total: Object.keys(race.racers).length,
+          bestLap: Math.min(...r.lapTimes),
+          lapTimes: r.lapTimes,
+          standings: standings(race).map((x) => ({
+            id: x.id,
+            name: x.id === "player" ? "You" : rivals.names[x.id],
+            time: x.finish,
+            lap: x.lap,
+          })),
+        });
+    }
+    const marker = new T.Mesh(
+      new T.TorusGeometry(7, 0.15, 8, 48),
+      new T.MeshBasicMaterial({ color: 0xfbc85e }),
+    );
+    scene.add(marker);
+    function tick(now) {
+      if (disposed) return;
+      if (mode === "menu" || document.hidden) {
+        last = 0;
+        frame = requestAnimationFrame(tick);
+        return;
+      }
+      try {
+        const rawMs = last ? now - last : 16.7;
+        const dt = Math.min(rawMs / 1000, 0.12);
+        last = now;
+        clock += dt;
+        const sampled = input.sample(dt || 1 / 60);
+        const control = race?.phase === "countdown" ? holdStill : sampled;
+        if (mode === "drive") {
+          acc += dt;
+          while (acc >= 1 / 60) {
+            physics.step(1 / 60, control, grip);
+            crashes();
+            if (world.underwater?.(physics.pose(1).position))
+              physics.reset(world.nearestRoad(physics.pose(1).position));
+            acc -= 1 / 60;
+            if (race && race.phase !== "finished") {
+              const now = physics.pose(1).position;
+              playerS = track.project(now.x, now.z, playerS);
+              playerRacer.s = playerS;
+              playerRacer.v = physics.pose(1).speed / 3.6;
+              racers.length = 0;
+              racers.push(playerRacer);
+              rivals?.racers(racers);
+              rivals?.step(1 / 60, race.phase === "running", racers);
+              const positions = rivals && race.kind === "circuit" ? rivals.positions() : solo;
+              positions.player = now;
+              for (const event of updateRace(race, 1 / 60, positions))
+                if (event.type === "finish" && event.id === "player") finishRace();
+            }
+          }
+        }
+        const pose = physics.pose(acc * 60),
+          p = pose.position;
+        car.root.position.copy(p);
+        car.root.quaternion.copy(pose.quaternion);
+        car.update(
+          pose,
+          control.brake > 0.08,
+          control.steer,
+          mode === "drive" ? dt : 0,
+        );
+        world.update(p, clock);
+        grass.update(camera.position);
+        effects.update(mode === "drive" ? dt : 0, world.heightAt);
+        if (race && pose.wheels.every((w) => w.contact)) {
+          reference.height = p.y - track.sample(playerS, spot).y;
+          pose.wheels.forEach((w, i) => (reference.wheels[i] = w.y));
+        }
+        rivals?.render(acc * 60, mode === "drive" ? dt : 0, reference, camera.position);
+        q.copy(pose.quaternion);
+        // The menu shows the car on a slow cinematic orbit, framed right of the menu column.
+        if (mode === "showcase") orbit += (dt || 0) * 0.07;
+        const framed = mode === "showcase";
+        if (framed !== !!camera.view?.enabled) {
+          const size = renderer.getSize(viewSize);
+          if (framed) camera.setViewOffset(size.x, size.y, -size.x * 0.2, size.y * 0.05, size.x, size.y);
+          else camera.clearViewOffset();
+        }
+        rig.update(dt || 1 / 60, pose, {
+          mode: mode === "showcase" ? "garage" : mode,
+          view,
+          orbit,
+          zoom: mode === "showcase" ? 8.6 : zoom,
+          groundAt: world.heightAt,
+          clip: cameraClip,
+        });
+        grip =
+          climate.update(settings, p, dt, clock) *
+          (world.gripAt?.(p.x, p.z) ?? 1);
+        if (settings.adaptive && clock > nextAdapt) {
+          nextAdapt = clock + 3;
+          const next = Math.min(
+            1,
+            Math.max(
+              0.85,
+              adaptiveScale + (frameMs > 24 ? -0.05 : frameMs < 17.5 ? 0.05 : 0),
+            ),
+          );
+          if (next !== adaptiveScale) {
+            adaptiveScale = next;
+            resize();
+          }
+        }
+        marker.visible = !!race && race.phase !== "finished";
+        if (marker.visible) {
+          const cp = gates[race.racers.player.next];
+          marker.position.set(cp.x, (cp.y || 0) + 2, cp.z);
+        }
+        audio.update(
+          pose.rpm,
+          mode === "drive" && !settings.muted ? settings.volume : 0,
+        );
+        frame_.render();
+        hudTime += dt;
+        if (hudTime >= 0.12) {
+          emit("hud", {
+            speed: pose.speed,
+            gear: pose.gear,
+            rpm: pose.rpm,
+            x: p.x,
+            z: p.z,
+            heading: Math.atan2(
+              2 * (q.w * q.y + q.x * q.z),
+              1 - 2 * (q.x * q.x + q.y * q.y),
+            ),
+            damage: wear,
+            fps: Math.round(1000 / (frameMs || 17)),
+            ms: frameMs,
+            calls: renderer.info.render.drawCalls,
+            tris: renderer.info.render.triangles,
+            chunks: world.activeChunks,
+            bodies: physics.world.bodies.len(),
+            backend: renderer.backend.isWebGPUBackend ? "WebGPU" : "WebGL 2",
+            resolution:
+              renderer.domElement.width + " × " + renderer.domElement.height,
+            race: race && {
+              kind: race.kind,
+              phase: race.phase,
+              countdown: Math.ceil(race.countdown),
+              time: race.time,
+              gate: race.racers.player.next + 1,
+              cp: gates[race.racers.player.next],
+              gates: gates.length,
+              lap: Math.min(race.racers.player.lap + 1, race.laps),
+              laps: race.laps,
+              position: positionOf(race, "player"),
+              total: Object.keys(race.racers).length,
+            },
+            view,
+          });
+          hudTime = 0;
+        }
+        frameMs = frameMs * 0.91 + rawMs * 0.09;
+        frame = requestAnimationFrame(tick);
+      } catch (e) {
+        audio.update(0, 0);
+        emit("error", e.message);
+      }
+    }
+    let frameMs = 16.7;
+    frame = requestAnimationFrame(tick);
+    return {
+      route: world.route,
+      roads: world.roads,
+      lakes: world.lakes,
+      region: region.id,
+      toGeo: world.toGeo,
+      name: car.name,
+      configure,
+      dispose,
+      action,
+      mode(v) {
+        if (v === "showcase" && mode !== "showcase") {
+          // Park at the start line for the menu backdrop.
+          race = null;
+          rivals?.stop();
+          home();
+          for (let i = 0; i < 90; i++) physics.step(1 / 60, {}, 1);
+          rig.cut();
+          orbit = 2.4;
+        }
+        mode = v;
+        input.clear();
+        acc = 0;
+        if (v === "drive") audio.start();
+        if (v === "paused") audio.update(0, 0);
+      },
+      /** kind: false for free roam, "trial" or "circuit". */
+      async start(kind) {
+        if (kind === "circuit" && !rivals) {
+          rivalsLoading ??= makeRivals(scene, physics, track);
+          rivals = await rivalsLoading;
+          if (disposed) return;
+        }
+        if (!world.route.length) kind = false; // races need a route (Alpine Frontier)
+        home();
+        // Real regions: ?at=lat,lon[,heading°] starts the car at those coordinates.
+        const at = new URLSearchParams(location.search).get("at")?.split(",").map(Number);
+        if (world.toLocal && at?.length >= 2 && at.every(Number.isFinite)) {
+          const p = world.toLocal(at[0], at[1]);
+          await world.prepare(p.x, p.z);
+          const yaw = Math.PI - ((at[2] || 0) * Math.PI) / 180; // compass heading: 0 = north
+          physics.reset({ position: { x: p.x, y: world.heightAt(p.x, p.z) + 1.2, z: p.z }, yaw });
+        }
+        car.repair();
+        wear = 0;
+        physics.setDamage(0);
+        view = 0;
+        rig.cut();
+        playerS = 0;
+        if (kind === "circuit") {
+          rivals.start(circuit.grid, (difficulties[settings.difficulty] ?? difficulties.Medium).skill);
+          race = createRace({
+            kind,
+            gates,
+            laps: circuit.laps,
+            countdown: circuit.countdown,
+            ids: ["player", ...rivals.ids],
+          });
+        } else {
+          rivals?.stop();
+          race = kind ? createRace({ kind: "trial", gates, laps: 1 }) : null;
+        }
+        this.mode("drive");
+      },
+      orbit(dx, dy) {
+        orbit += dx * 0.012;
+        zoom = Math.max(3, Math.min(12, zoom + dy * 0.012));
+      },
+      capture() {
+        frame_.render();
+        const a = document.createElement("a");
+        a.download = "horizon-velocity.png";
+        a.href = renderer.domElement.toDataURL();
+        a.click();
+      },
+    };
+  } catch (error) {
+    dispose();
+    throw error;
+  }
+}
