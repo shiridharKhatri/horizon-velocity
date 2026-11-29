@@ -10,8 +10,12 @@ test('Pokhara region loads on Lakeside Road, drives, collides and streams', asyn
   await page.getByRole('button', {name: 'Pokhara · Phewa Lake'}).click()
   const speed = page.getByTestId('speed')
   await expect(speed).toBeVisible({timeout: 60000})
-  await expect(page.getByText('© OpenStreetMap contributors')).toBeVisible()
   await expect(page.getByLabel('Road map')).toBeVisible()
+  // The HUD carries no text; M opens the live 3D map and closes it again.
+  await page.keyboard.press('m')
+  await expect(page.getByRole('button', { name: 'Close map' })).toBeVisible()
+  await page.keyboard.press('m')
+  await expect(page.getByRole('button', { name: 'Close map' })).toBeHidden()
   await page.waitForTimeout(1500)
   await page.keyboard.down('w')
   try { await expect.poll(async () => Number(await speed.textContent())).toBeGreaterThan(20) }

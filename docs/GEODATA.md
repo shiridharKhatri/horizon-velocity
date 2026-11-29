@@ -8,18 +8,29 @@ Phewa Lake, with the Annapurna range visible on the horizon.
 
 | Data | Source | Licence | Attribution shown in game |
 |---|---|---|---|
-| Roads, buildings, lakes, streams, land cover | OpenStreetMap via the Overpass API | ODbL 1.0 | "© OpenStreetMap contributors" under the minimap, on the full map and in Credits |
+| Roads, buildings, lakes, streams, land cover | OpenStreetMap via the Overpass API | ODbL 1.0 | "© OpenStreetMap contributors" in Credits (the in-game HUD and map carry no text) |
+| Buildings OSM is missing (640 in Pokhara) | [Microsoft Global ML Building Footprints](https://github.com/microsoft/GlobalMLBuildingFootprints), traced from Bing satellite imagery; quadkey 123130331 | ODbL 1.0 | "© Microsoft" in Credits |
+| Where trees grow | [ESA WorldCover 2021 v200](https://esa-worldcover.org), 10 m land cover from Sentinel-1/2, tile N27E081 (COG on AWS) | CC BY 4.0 | ESA WorldCover / Copernicus Sentinel credit in Credits |
 | Elevation | Copernicus DEM GLO-30, tile N28 E083 (AWS Open Data, Cloud-Optimized GeoTIFF) | Copernicus DEM licence, free worldwide use with attribution | Full Copernicus/DLR/Airbus credit in Credits |
 | Terrain, asphalt, rock and twig textures; HDRI sky | Poly Haven | CC0 | Credits |
 
 The machine-readable record is `sources` in `public/regions/<id>/manifest.json`, including
 the OSM data timestamp. Generated region files are a **derived database** of OSM data:
 anyone redistributing them must keep the ODbL attribution and licence.
-No Google Maps, Google Earth or Street View data is used.
+No Google Maps, Google Earth or Street View data is used: their terms forbid extracting data.
+Esri World Imagery tiles were *viewed* once, outside the game, to check building placement
+(OSM + Microsoft footprints drawn over the photo of Lakeside). Nothing derived from them is
+stored or shipped.
+
+**Building check (2026-11-29):** of 4019 OSM buildings, 3084 match a Microsoft footprint.
+Most of the other 935 sit on real rooftops in the imagery: the ML model merges or misses
+houses in dense blocks, so OSM buildings are all kept. Microsoft footprints with confidence
+≥ 0.8 that match no OSM building and are not on a road or in water are added (640).
 
 Raw downloads are kept in `data/raw/`, which is git-ignored:
 - the Overpass query and its result
-- cached DEM windows
+- cached DEM and land-cover windows
+- `msbuildings/`: Microsoft footprint tile `123130331.geojsonl.gz` and `dataset-links.csv`
 
 ## Coordinate system
 
@@ -77,7 +88,8 @@ Raw downloads are kept in `data/raw/`, which is git-ignored:
 
 **Approximated:** the manifest's `approximations` field records these.
 - About 99% of buildings have no height tag in OSM and get 1–5 floors estimated from footprint area.
-- Untagged roads are assumed asphalt; widths are per-class defaults.
+- Untagged roads are assumed asphalt. Widths are per-class defaults, narrowed to the gap between the buildings along each road (minimum 3 m). Footways and pedestrian streets are 2.4–4 m concrete lanes; paths are 2.2 m gravel. Steps are not drawn.
+- OSM footprints that overlap a carriageway have their corners trimmed back to the road edge, or are dropped if a wall still crosses it.
 - Terraces, lake depth and trees outside mapped forest and scrub are procedural.
 - Tree species are not mapped. Trees are split by altitude between chir pine and a generic broadleaf crown standing in for sal, chilaune and similar: 85% broadleaf below about 950 m, 15% above about 1350 m.
 - **Lakeshore** (`section.promenade`): the promenade follows the OSM Phewa outline 2 m inland. The willow spacing and the size and position of Barahi ghat are approximate, taken from the reference photos.

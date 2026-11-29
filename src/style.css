@@ -352,12 +352,29 @@ input {
 .navHUD {
   bottom: 22px;
   left: 22px;
-  text-align: center;
+  padding: 5px;
+  border-radius: 50%;
 }
 .minimap {
   display: block;
-  width: 150px;
-  height: 112px;
+  width: 168px;
+  height: 168px;
+  border-radius: 50%;
+  background: #1b2622;
+}
+.mapClose {
+  position: fixed;
+  top: 20px;
+  right: 20px;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  background: #121c20d9;
+  color: #f1efe6;
+  border: 0;
+  pointer-events: auto;
+  z-index: 5;
 }
 .atlas {
   width: 100%;

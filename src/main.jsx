@@ -179,7 +179,7 @@ function GeoMap({ roads, lakes, hud, large }) {
         />
       ))}
       <path
-        transform={`translate(${x} ${z}) rotate(${180 - ((hud.heading || 0) * 180) / Math.PI}) scale(${large ? 2.4 : 1})`}
+        transform={`translate(${x} ${z}) rotate(${180 - ((hud.heading || 0) * 180) / Math.PI}) scale(${large ? 2.4 : 1.9})`}
         d="M0 -18L13 14L0 8L-13 14Z"
         fill="#ffc959"
         stroke="#272c27"
@@ -272,7 +272,9 @@ function App() {
           ? "garage"
           : s === "photo"
             ? "photo"
-            : s === "menu"
+            : s === "map"
+              ? "map"
+              : s === "menu"
               ? "showcase"
               : "paused",
     );
@@ -412,7 +414,6 @@ function App() {
     "credits",
     "race",
     "pause",
-    "map",
     "photo",
     "result",
     "loading",
@@ -447,7 +448,7 @@ function App() {
             return;
           }
           if (drag.current?.down) {
-            game.current?.orbit(e.clientX - drag.current.x, 0);
+            game.current?.orbit(e.clientX - drag.current.x, screen === "map" ? e.clientY - drag.current.y : 0);
             drag.current.x = e.clientX;
             drag.current.y = e.clientY;
           }
@@ -459,7 +460,7 @@ function App() {
           if (screen === "drive") drag.current = null;
         }}
         onPointerCancel={() => (drag.current = null)}
-        onWheel={(e) => game.current?.orbit(0, e.deltaY)}
+        onWheel={(e) => (screen === "map" ? game.current?.zoomMap(e.deltaY) : game.current?.orbit(0, e.deltaY))}
       />
       {screen === "menu" && (
         <FrontEnd
@@ -482,15 +483,10 @@ function App() {
             </button>
           </div>
           <div className="navHUD">
-            <small>{regionById(game.current?.region).name.toUpperCase()}</small>
             {game.current?.roads ? (
               <GeoMap roads={game.current.roads} lakes={game.current.lakes} hud={hud} />
             ) : (
               <RoadMap route={game.current?.route} hud={hud} />
-            )}
-            <button onClick={() => go("map")}>M · Map</button>
-            {game.current?.roads && (
-              <small className="osm">© OpenStreetMap contributors</small>
             )}
           </div>
           {hud.recoveryReason && <button className="recoverHUD" onClick={() => game.current?.action("reset")}>
@@ -545,6 +541,11 @@ function App() {
           {hud.bodies} bodies · {hud.chunks} chunks
           {hud.diagnostics && "\n" + hud.diagnostics}
         </pre>
+      )}
+      {screen === "map" && (
+        <button className="mapClose" aria-label="Close map" onClick={close}>
+          <X size={20} />
+        </button>
       )}
       {overlay && (
         <div
@@ -825,25 +826,6 @@ function App() {
                 </button>
               </>
             )}
-            {screen === "map" && (
-              <>
-                <h2>{regionById(game.current.region).name}</h2>
-                {game.current.roads ? (
-                  <>
-                    <GeoMap large roads={game.current.roads} lakes={game.current.lakes} hud={hud} />
-                    <p>
-                      Gold arrow · Your vehicle. Map data © OpenStreetMap
-                      contributors (ODbL).
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <RoadMap large hud={hud} route={game.current.route} />
-                    <p>Gold arrow · Your vehicle　 Green dot · Start</p>
-                  </>
-                )}
-              </>
-            )}
             {screen === "regions" && (
               <>
                 <h2>Free Roam</h2>
@@ -887,7 +869,10 @@ function App() {
                 </p>
                 <p>
                   Pokhara region: map data © OpenStreetMap contributors,
-                  available under the Open Database Licence (ODbL). Elevation:
+                  available under the Open Database Licence (ODbL). Additional
+                  building footprints © Microsoft (Global ML Building Footprints,
+                  ODbL). Tree cover © ESA WorldCover project 2021, contains
+                  modified Copernicus Sentinel data (CC BY 4.0). Elevation:
                   Copernicus DEM GLO-30 © DLR e.V. 2010-2014 and © Airbus
                   Defence and Space GmbH 2014-2018, provided under COPERNICUS
                   by the European Union and ESA.{" "}

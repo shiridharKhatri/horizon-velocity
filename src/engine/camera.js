@@ -33,7 +33,7 @@ export function createCameraRig(camera, options = {}) {
     },
     /** Brief jolt after a crash; amount in metres, decays quickly. */
     shake(amount) { shake = Math.min(0.35, shake + amount) },
-    update(dt, pose, { mode, view, orbit, zoom, groundAt, clip, reducedMotion = false, cameraDistance = tune.distance, cameraHeight = tune.height, cameraSensitivity = 1 }) {
+    update(dt, pose, { mode, view, orbit, zoom, tilt = 0.9, groundAt, clip, reducedMotion = false, cameraDistance = tune.distance, cameraHeight = tune.height, cameraSensitivity = 1 }) {
       const p = pose.position, q = pose.quaternion
       forward.set(0, 0, 1).applyQuaternion(q)
       const carYaw = Math.hypot(forward.x, forward.z) > 0.18 ? Math.atan2(forward.x, forward.z) : yaw
@@ -52,7 +52,14 @@ export function createCameraRig(camera, options = {}) {
         }
       }
 
-      if (mode === 'garage' || mode === 'photo') {
+      if (mode === 'map') {
+        // 3D map: orbit high above the car, looking down at it at `tilt` radians.
+        eye.set(Math.sin(orbit) * Math.cos(tilt) * zoom, Math.sin(tilt) * zoom, Math.cos(orbit) * Math.cos(tilt) * zoom).add(p)
+        const k = snap ? 1 : ease(7, dt)
+        camera.position.lerp(eye, k)
+        target.lerp(p, k)
+        fov += (45 - fov) * ease(5, dt)
+      } else if (mode === 'garage' || mode === 'photo') {
         eye.set(Math.sin(orbit) * zoom, 1.6 + zoom * 0.08, Math.cos(orbit) * zoom).add(p)
         look.copy(p).y += 0.2
         const k = snap ? 1 : ease(6, dt)

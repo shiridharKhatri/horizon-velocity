@@ -30,7 +30,7 @@ test('drive, camera, map, pause, reset and return to menu', async ({page}) => {
   await page.keyboard.press('c')
   await expect(speed).toHaveAttribute('data-camera','1')
   await page.keyboard.press('m')
-  await expect(page.getByRole('heading',{name:'Alpine Frontier'})).toBeVisible()
+  await expect(page.getByRole('button',{name:'Close map'})).toBeVisible() // live 3D map
   await page.keyboard.press('Escape')
   await page.keyboard.press('Escape')
   await expect(button(page,'Resume')).toBeVisible()

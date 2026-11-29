@@ -52,6 +52,7 @@ export async function createGame(host, settings, emit) {
     playerS = 0,
     orbit = 0.9,
     zoom = 6,
+    map = { orbit: 0, tilt: 0.95, distance: 700 },
     driveZoom = 0,
     clock = 0,
     disposed = false,
@@ -288,6 +289,14 @@ export async function createGame(host, settings, emit) {
       new T.MeshBasicMaterial({ color: 0xfbc85e }),
     );
     scene.add(marker);
+    // 3D map: a gold arrow over the car, sized to stay readable from any height.
+    const mapArrow = new T.Mesh(
+      new T.ConeGeometry(1, 2.6, 3).rotateX(Math.PI / 2),
+      new T.MeshBasicMaterial({ color: 0xffc959, depthTest: false, transparent: true }),
+    );
+    mapArrow.renderOrder = 10;
+    mapArrow.visible = false;
+    scene.add(mapArrow);
     function tick(now) {
       if (disposed) return;
       if (mode === "menu" || document.hidden) {
@@ -378,8 +387,9 @@ export async function createGame(host, settings, emit) {
         rig.update(dt || 1 / 60, pose, {
           mode: mode === "showcase" ? "garage" : mode,
           view,
-          orbit,
-          zoom: mode === "showcase" ? 8.6 : zoom,
+          orbit: mode === "map" ? map.orbit : orbit,
+          zoom: mode === "showcase" ? 8.6 : mode === "map" ? map.distance : zoom,
+          tilt: map.tilt,
           groundAt: world.heightAt,
           clip: cameraClip,
           cameraDistance: Math.max(3.5, Math.min(12, settings.cameraDistance + driveZoom)),
@@ -387,6 +397,13 @@ export async function createGame(host, settings, emit) {
           cameraSensitivity: settings.cameraSensitivity,
           reducedMotion: settings.reducedMotion,
         });
+        if (mapArrow.visible) {
+          const size = map.distance * 0.018, f = mapArrow.userData.f ??= new T.Vector3();
+          f.set(0, 0, 1).applyQuaternion(pose.quaternion);
+          mapArrow.scale.setScalar(size);
+          mapArrow.position.set(p.x, p.y + 3 + size * 1.5, p.z);
+          mapArrow.rotation.set(0, Math.atan2(f.x, f.z), 0);
+        }
         grip =
           climate.update(settings, p, dt, clock) *
           (world.gripAt?.(p.x, p.z) ?? 1);
@@ -499,6 +516,15 @@ export async function createGame(host, settings, emit) {
         mode = v;
         input.clear();
         acc = 0;
+        if (v === "map") {
+          // Open looking the way the car faces, from behind and above.
+          const q = physics.pose(1).quaternion;
+          const f = new T.Vector3(0, 0, 1).applyQuaternion(q);
+          map.orbit = Math.atan2(-f.x, -f.z);
+          rig.cut();
+        } else if (mode === "map") rig.cut();
+        mapArrow.visible = v === "map";
+        world.setMapView?.(v === "map");
         if (v === "drive") audio.start();
         if (v === "paused") { audio.update(0, 0); audio.scrape(null, 0); }
       },
@@ -544,7 +570,15 @@ export async function createGame(host, settings, emit) {
         if (mode === "drive") rig.look(dx, dy, settings.cameraSensitivity);
         else orbit += dx * 0.012;
       },
+      zoomMap(delta) {
+        map.distance = Math.max(60, Math.min(3200, map.distance * Math.exp(delta * 0.0012)));
+      },
       orbit(dx, dy) {
+        if (mode === "map") {
+          map.orbit -= dx * 0.006;
+          map.tilt = Math.max(0.35, Math.min(1.5, map.tilt + dy * 0.004));
+          return;
+        }
         orbit += dx * 0.012;
         if (mode === "drive") driveZoom = Math.max(-1.8, Math.min(4.2, driveZoom + dy * 0.005));
         else zoom = Math.max(3, Math.min(12, zoom + dy * 0.012));

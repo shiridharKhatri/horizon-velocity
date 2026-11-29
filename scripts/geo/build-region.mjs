@@ -2,6 +2,7 @@
 // Usage: node scripts/geo/build-region.mjs pokhara
 // Output: public/regions/<id>/manifest.json, chunks/<cx>_<cz>.json, distant.bin
 import { readFileSync, writeFileSync, mkdirSync, rmSync, existsSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { regionById } from '../../src/config/regions.js'
 import { createProjection, metresPerDegree } from '../../src/geo/projection.js'
 import { readOsm } from './osm.mjs'
@@ -54,6 +55,15 @@ const features = readOsm(JSON.parse(readFileSync(region.osm, 'utf8')))
 log(`OSM features: ${features.length}`)
 const corner = [proj.toGeo(-half - 400, half + 400), proj.toGeo(half + 400, -half - 400)]
 const dem = await readDem(region.dem.source, { south: corner[0].lat, north: corner[1].lat, west: corner[0].lon, east: corner[1].lon }, 0)
+// Satellite land cover (ESA WorldCover 10 m): class 10 is tree cover. Used to put trees where
+// the imagery shows them (gardens, shore, hill forest) and nowhere else.
+const landcover = region.landcover ? await readDem(region.landcover.source, { south: corner[0].lat, north: corner[1].lat, west: corner[0].lon, east: corner[1].lon }, 0) : null
+const coverAt = (x, z) => {
+  if (!landcover) return 0
+  const g = proj.toGeo(x, z), i = Math.floor((g.lon - landcover.west) / landcover.dLon), j = Math.floor((landcover.north - g.lat) / landcover.dLat)
+  return landcover.data[Math.min(landcover.height - 1, Math.max(0, j)) * landcover.width + Math.min(landcover.width - 1, Math.max(0, i))]
+}
+if (landcover) log(`land cover window ${landcover.width}×${landcover.height}`)
 log(`DEM window ${dem.width}×${dem.height} at ${(dem.dLat * metresPerDegree(region.origin.lat).lat).toFixed(1)} m`)
 
 // --- terrain grid --------------------------------------------------------------------
@@ -109,7 +119,10 @@ for (const f of polys('water')) {
 // Roads: densify, smooth the height profile along the road, then flatten the terrain
 // under the carriageway and blend it into the verge.
 const WIDTH = { primary: 9, primary_link: 7, secondary: 8, secondary_link: 6.5, tertiary: 7, tertiary_link: 6, trunk: 10,
-  unclassified: 5.5, residential: 5, living_street: 4.5, service: 3.8, track: 3.2, road: 5 }
+  unclassified: 5.5, residential: 5, living_street: 4.5, service: 3.8, track: 3.2, road: 5,
+  // Lanes mapped as footways and paths: Lakeside's narrow gullies between houses (motorbikes
+  // use them), and hill trails. Without them mapped roads appeared to stop dead.
+  pedestrian: 4, footway: 2.6, cycleway: 2.4, path: 2.2 }
 const PAVED = new Set(['asphalt', 'paved', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'sett', 'chipseal'])
 const LOOSE = new Set(['dirt', 'unpaved', 'gravel', 'fine_gravel', 'ground', 'compacted', 'earth', 'mud', 'sand', 'pebblestone'])
 function surfaceOf(tags) {
@@ -117,14 +130,106 @@ function surfaceOf(tags) {
   if (s && s.startsWith('concrete')) return 'concrete'
   if (PAVED.has(s)) return 'asphalt'
   if (LOOSE.has(s)) return 'gravel'
-  if (tags.highway === 'track') return 'gravel'
+  if (tags.highway === 'track' || tags.highway === 'path') return 'gravel'
+  if (tags.highway === 'footway' || tags.highway === 'pedestrian' || tags.highway === 'cycleway') return 'concrete'
   return 'asphalt' // untagged: assumed paved (documented approximation)
 }
-const roads = features.filter(f => f.kind === 'road').map(f => {
+const roads = features.filter(f => (f.kind === 'road' || (f.kind === 'path' && f.tags.highway !== 'steps')) && f.line).map(f => {
   const flat = densify(project(f.line), 4)
-  const width = +f.tags.width || WIDTH[f.tags.highway] || 5
+  // width tags are free text: "3.5", "3 m", and sometimes millimetres ("3800"). Anything
+  // outside 1–30 m after that is ignored.
+  let tagged = parseFloat(f.tags.width)
+  if (tagged > 100) tagged /= 1000
+  const width = tagged >= 1 && tagged <= 30 ? tagged : WIDTH[f.tags.highway] || 5
   return { id: f.id, tags: f.tags, flat, width, kind: f.tags.highway, surface: surfaceOf(f.tags), bridge: !!f.tags.bridge && f.tags.bridge !== 'no', name: f.tags['name:en'] || f.tags.name || '' }
 }).filter(r => { for (let i = 0; i < r.flat.length; i += 2) if (inside(r.flat[i], r.flat[i + 1], 60)) return true; return false })
+// Road widths: OSM rarely tags width, and per-class defaults are wider than many of
+// Lakeside's lanes, so houses stood in the road. An untagged road is narrowed to the gap
+// between the buildings along it (10th percentile of centreline clearance), never below 3 m.
+{
+  const CELLW = 20, edges = new Map()
+  for (const f of polys('building')) {
+    const r = f.flat[0]
+    for (let i = 0; i < r.length; i += 2) {
+      const ax = r[i], az = r[i + 1], bx = r[(i + 2) % r.length], bz = r[(i + 3) % r.length]
+      for (let gz2 = Math.floor(Math.min(az, bz) / CELLW) - 1; gz2 <= Math.floor(Math.max(az, bz) / CELLW) + 1; gz2++)
+        for (let gx2 = Math.floor(Math.min(ax, bx) / CELLW) - 1; gx2 <= Math.floor(Math.max(ax, bx) / CELLW) + 1; gx2++) {
+          const key = gx2 + ',' + gz2
+          if (!edges.has(key)) edges.set(key, [])
+          edges.get(key).push(ax, az, bx, bz)
+        }
+    }
+  }
+  const clearance = (x, z) => {
+    const arr = edges.get(Math.floor(x / CELLW) + ',' + Math.floor(z / CELLW))
+    let best = Infinity
+    if (arr) for (let i = 0; i < arr.length; i += 4) {
+      const ax = arr[i], az = arr[i + 1], dx = arr[i + 2] - ax, dz = arr[i + 3] - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+      best = Math.min(best, Math.hypot(x - ax - dx * t, z - az - dz * t))
+    }
+    return best
+  }
+  let narrowed = 0
+  for (const r of roads) {
+    if (r.width !== (WIDTH[r.kind] || 5)) continue // a valid width tag: keep it
+    const c = []
+    for (let i = 0; i < r.flat.length; i += 2) c.push(clearance(r.flat[i], r.flat[i + 1]))
+    c.sort((a, b) => a - b)
+    const fit = Math.max(3, 2 * (c[Math.floor(c.length * 0.1)] - 0.3))
+    if (fit < r.width) { r.width = +fit.toFixed(2); narrowed++ }
+  }
+  log(`roads narrowed to fit between buildings: ${narrowed}`)
+}
+// Exact distance from a point to the nearest carriageway (0 = on the road). The 5 m grid
+// mask misses narrow lanes, which let trees and footprints stand in the road.
+const ROAD_CELL = 20, roadSegs = new Map()
+for (const r of roads) for (let i = 0; i < r.flat.length - 2; i += 2) {
+  const ax = r.flat[i], az = r.flat[i + 1], bx = r.flat[i + 2], bz = r.flat[i + 3], hw = r.width / 2
+  for (let gz2 = Math.floor((Math.min(az, bz) - 12) / ROAD_CELL); gz2 <= Math.floor((Math.max(az, bz) + 12) / ROAD_CELL); gz2++)
+    for (let gx2 = Math.floor((Math.min(ax, bx) - 12) / ROAD_CELL); gx2 <= Math.floor((Math.max(ax, bx) + 12) / ROAD_CELL); gx2++) {
+      const key = gx2 + ',' + gz2
+      if (!roadSegs.has(key)) roadSegs.set(key, [])
+      roadSegs.get(key).push(ax, az, bx, bz, hw)
+    }
+}
+function roadEdgeDist(x, z) {
+  const arr = roadSegs.get(Math.floor(x / ROAD_CELL) + ',' + Math.floor(z / ROAD_CELL))
+  if (!arr) return Infinity
+  let best = Infinity
+  for (let i = 0; i < arr.length; i += 5) {
+    const ax = arr[i], az = arr[i + 1], dx = arr[i + 2] - ax, dz = arr[i + 3] - az
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+    best = Math.min(best, Math.max(0, Math.hypot(x - ax - dx * t, z - az - dz * t) - arr[i + 4]))
+  }
+  return best
+}
+// Move footprint corners that stand on a carriageway back to its edge (plus 0.3 m).
+function pushOffRoad(ring) {
+  const out = ring.slice()
+  for (let i = 0; i < out.length; i += 2) {
+    const x = out[i], z = out[i + 1], arr = roadSegs.get(Math.floor(x / ROAD_CELL) + ',' + Math.floor(z / ROAD_CELL))
+    if (!arr) continue
+    for (let pass = 0; pass < 3; pass++) for (let k = 0; k < arr.length; k += 5) {
+      const ax = arr[k], az = arr[k + 1], dx = arr[k + 2] - ax, dz = arr[k + 3] - az, need = arr[k + 4] + 0.3
+      const px = out[i], pz = out[i + 1]
+      const t = Math.max(0, Math.min(1, ((px - ax) * dx + (pz - az) * dz) / (dx * dx + dz * dz || 1)))
+      const cx = ax + dx * t, cz = az + dz * t, d = Math.hypot(px - cx, pz - cz)
+      if (d >= need || d < 1e-3) continue
+      out[i] = cx + (px - cx) / d * need; out[i + 1] = cz + (pz - cz) / d * need
+    }
+  }
+  return out
+}
+// True when any point of a footprint ring (edges sampled every metre) is on a carriageway.
+function ringOnRoad(ring, margin = 0) {
+  for (let i = 0; i < ring.length; i += 2) {
+    const ax = ring[i], az = ring[i + 1], bx = ring[(i + 2) % ring.length], bz = ring[(i + 3) % ring.length]
+    const steps = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az)))
+    for (let s = 0; s < steps; s++) if (roadEdgeDist(ax + (bx - ax) * s / steps, az + (bz - az) * s / steps) <= margin) return true
+  }
+  return false
+}
 const target = new Float32Array(N * N), weight = new Float32Array(N * N)
 // Bank shaping: distance from each cell to the nearest carriageway edge, and the road
 // height there. Used after flattening to cap how steeply the verge may rise or fall.
@@ -153,7 +258,11 @@ let junctions = 0, worstGap = 0
 for (const users of shared.values()) {
   if (new Set(users.map(u => u[0])).size < 2) continue
   junctions++
-  const mean = users.reduce((s, [r, k]) => s + r.profile[k], 0) / users.length
+  // Roads set the height; footways and paths that join them conform (a footway's own DEM
+  // profile pulled Lakeside Road into a 28 cm bump where one joins it).
+  const lanes = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
+  const leaders = users.some(([r]) => !lanes.has(r.kind)) ? users.filter(([r]) => !lanes.has(r.kind)) : users
+  const mean = leaders.reduce((s, [r, k]) => s + r.profile[k], 0) / leaders.length
   for (const [r, k] of users) { worstGap = Math.max(worstGap, Math.abs(r.profile[k] - mean)); (r.anchors ??= []).push([k, mean - r.profile[k]]) }
 }
 const along = r => { const d = [0]; for (let k = 1; k < r.flat.length / 2; k++) d.push(d[k - 1] + Math.hypot(r.flat[2 * k] - r.flat[2 * k - 2], r.flat[2 * k + 1] - r.flat[2 * k - 1])); return d }
@@ -177,8 +286,13 @@ for (const r of roads) {
 }
 log(`junctions reconciled: ${junctions} (largest disagreement ${worstGap.toFixed(2)} m)`)
 for (const r of roads) if (r.bridge) { const n = r.profile.length; for (let k = 0; k < n; k++) r.profile[k] = r.profile[0] + (r.profile[n - 1] - r.profile[0]) * k / Math.max(1, n - 1) }
-// Pass 3: lay the roads into the terrain.
+// Pass 3: lay the roads into the terrain. Real roads first; lanes (footways, paths) only
+// shape ground no road has shaped, so a footway beside a road cannot leave a lip in it.
+const LANE = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
+const byRoad = new Uint8Array(N * N)
+roads.sort((a, b) => LANE.has(a.kind) - LANE.has(b.kind))
 for (const r of roads) {
+  const lane = LANE.has(r.kind)
   const n = r.flat.length / 2, profile = r.profile
   if (r.bridge) continue
   // Full flattening reaches one grid cell past the edge so bilinear sampling across the
@@ -195,12 +309,13 @@ for (const r of roads) {
         if (d > reach) continue
         const idx = j * N + i, roadH = profile[k] + (profile[k + 1] - profile[k]) * t
         const edge = Math.max(0, d - halfW)
-        if (edge < edgeDist[idx]) { edgeDist[idx] = edge; edgeHeight[idx] = roadH }
+        if (edge < edgeDist[idx] && !(lane && byRoad[idx])) { edgeDist[idx] = edge; edgeHeight[idx] = roadH }
         if (d > flat + 5) continue
         const w = 1 - smooth(flat, flat + 5, d)
         // Full-weight cells belong to the road whose centreline is nearest; first-come used
         // to let a steep side street overwrite the main road's surface near every junction.
-        if (w > weight[idx] || (w === weight[idx] && d < centreDist[idx])) { weight[idx] = w; target[idx] = roadH; centreDist[idx] = d }
+        if (lane && byRoad[idx]) continue
+        if (w > weight[idx] || (w === weight[idx] && d < centreDist[idx])) { weight[idx] = w; target[idx] = roadH; centreDist[idx] = d; if (!lane) byRoad[idx] = 1 }
         if (d < halfW && mask[idx] !== MASK.water) mask[idx] = MASK.road
       }
   }
@@ -322,8 +437,53 @@ log(`roads: ${roads.length}, bank cells reshaped: ${banked}, terraced cells: ${t
 // continuing down so no side floats. Heights from OSM where tagged, else approximated.
 const buildings = []
 let tagged = 0
-for (const f of polys('building')) {
-  const ring = f.flat[0]
+// Satellite-derived footprints (Microsoft Global ML Building Footprints, ODbL, traced from
+// Bing imagery) add the buildings OSM is missing. A footprint is skipped when it matches an
+// OSM building, lies on a road or in water, or is low-confidence.
+const osmBuildings = polys('building')
+const extraBuildings = []
+if (region.extraBuildings && existsSync(region.extraBuildings.file)) {
+  const CELLB = 30, grid = new Map(), key = (x, z) => `${Math.floor(x / CELLB)},${Math.floor(z / CELLB)}`
+  const centre = r => { let x = 0, z = 0; const n = r.length / 2; for (let i = 0; i < r.length; i += 2) { x += r[i]; z += r[i + 1] } return [x / n, z / n] }
+  for (const f of osmBuildings) { const c = centre(f.flat[0]); const k = key(...c); if (!grid.has(k)) grid.set(k, []); grid.get(k).push({ ring: f.flat[0], c }) }
+  const lines = gunzipSync(readFileSync(region.extraBuildings.file)).toString().split('\n')
+  const lat0 = region.origin.lat, lon0 = region.origin.lon, span = (region.size / 2 + 50) / metresPerDegree(lat0).lat
+  let n = 0
+  for (const line of lines) {
+    const at = line.indexOf('[[[')
+    if (at < 0) continue
+    const lon = parseFloat(line.slice(at + 3)), lat = parseFloat(line.slice(line.indexOf(',', at) + 1))
+    if (Math.abs(lat - lat0) > span || Math.abs(lon - lon0) > span * 1.2) continue
+    const f = JSON.parse(line)
+    if ((f.properties.confidence ?? 1) < region.extraBuildings.minConfidence) continue
+    const ring = f.geometry.coordinates[0].flatMap(([lo, la]) => { const p = proj.toLocal(la, lo); return [p.x, p.z] })
+    const c = centre(ring), area = ringArea(ring)
+    if (!inside(c[0], c[1]) || area < 12 || area > 2500) continue
+    const m = mask[Math.round(gz(c[1])) * N + Math.round(gx(c[0]))]
+    if (m === MASK.water || m === MASK.road || ringOnRoad(ring, 0.5)) continue
+    let dup = false
+    for (let a = -1; a <= 1 && !dup; a++) for (let b = -1; b <= 1 && !dup; b++) for (const o of grid.get(key(c[0] + a * CELLB, c[1] + b * CELLB)) || [])
+      if (inPolygon(c[0], c[1], [o.ring]) || inPolygon(o.c[0], o.c[1], [ring]) || Math.hypot(o.c[0] - c[0], o.c[1] - c[1]) < 4) { dup = true; break }
+    if (dup) continue
+    extraBuildings.push({ id: `ms/${n++}`, kind: 'building', tags: { building: 'yes', source: 'microsoft' }, flat: [ring] })
+  }
+  log(`satellite footprints added where OSM has none: ${extraBuildings.length}`)
+}
+let onRoadOsm = 0, edgeOsm = 0
+for (const f of [...osmBuildings, ...extraBuildings]) {
+  let ring = f.flat[0]
+  if (!f.tags.source && ringOnRoad(f.flat[0])) {
+    // OSM footprint overlapping a carriageway (centreline offsets of 1–2 m are common).
+    // Dropped when its centre stands in the road.
+    let cx0 = 0, cz0 = 0; for (let i = 0; i < ring.length; i += 2) { cx0 += ring[i]; cz0 += ring[i + 1] }
+    cx0 /= ring.length / 2; cz0 /= ring.length / 2
+    if (roadEdgeDist(cx0, cz0) === 0) { onRoadOsm++; continue }
+    // Trim the corners back to the road edge; drop it if a wall still crosses the road.
+    const trimmed = pushOffRoad(ring)
+    if (ringOnRoad(trimmed) || ringArea(trimmed) < 8) { onRoadOsm++; continue }
+    ring = f.flat[0] = trimmed
+    edgeOsm++
+  }
   const c = bounds(ring), cx = (c.x0 + c.x1) / 2, cz = (c.z0 + c.z1) / 2
   if (!inside(cx, cz)) continue
   const area = ringArea(ring)
@@ -339,25 +499,32 @@ for (const f of polys('building')) {
   buildings.push({ id: f.id, ring: ring.map(v => +v.toFixed(2)), bottom: +(lo - 0.6).toFixed(2), top: +(hi + tall).toFixed(2), levels, approx, kind: f.tags.building, tone: Math.floor(rnd * 997) })
   eachCell([ring], k => { mask[k] = MASK.building })
 }
-log(`buildings: ${buildings.length} (${tagged} with OSM height/levels)`)
+log(`buildings: ${buildings.length} (${tagged} with OSM height/levels); OSM footprints trimmed back from a road edge: ${edgeOsm}, dropped as still blocking a road: ${onRoadOsm}`)
 
 
 
-// Trees: denser inside mapped forest, sparse in scrub, procedural on steep open ground.
+// Trees: where satellite land cover shows tree cover (WorldCover), denser inside mapped
+// forest, sparse in scrub. Without land cover data: procedural on steep open ground.
 const trees = []
 let mapped = 0, procedural = 0
 for (let z = -half; z < half; z += 6) for (let x = -half; x < half; x += 6) {
   const rnd = hash(`${x},${z}`), px = x + rnd * 5, pz = z + hash(`${z},${x}`) * 5
   const k = Math.round(gz(pz)) * N + Math.round(gx(px)), m = mask[k]
-  if (m === MASK.road || m === MASK.building || m === MASK.water || m === MASK.field) continue
+  if (m === MASK.road || m === MASK.building || m === MASK.water || (m === MASK.field && !landcover)) continue
+  if (roadEdgeDist(px, pz) < 2.5) continue // trunks clear of the carriageway and its verge
   const slope = k > N && k < N * N - N ? Math.hypot(raw[k + 1] - raw[k - 1], raw[k + N] - raw[k - N]) / (2 * res) : 0
-  const p = m === MASK.forest ? 0.7 : m === MASK.scrub ? 0.18 : slope > 0.3 ? 0.22 : 0.012
+  const lc = landcover ? coverAt(px, pz) : null, cover = lc === 10
+  // Built-up cells (50): WorldCover's 10 m pixels class small gardens between houses as
+  // built-up, so the open ground there gets sparse garden trees (approximation).
+  const p = landcover
+    ? (cover ? (m === MASK.forest ? 0.75 : m === MASK.field ? 0.3 : m === MASK.scrub ? 0.4 : 0.5) : lc === 50 && !m ? 0.16 : (m === MASK.forest ? 0.12 : m === MASK.scrub ? 0.08 : 0))
+    : m === MASK.forest ? 0.7 : m === MASK.scrub ? 0.18 : slope > 0.3 ? 0.22 : 0.012
   if (hash(`t${x}${z}`) > p) continue
-  const scale = m === MASK.scrub ? 3 + rnd * 4 : 8 + rnd * 12
+  const scale = m === MASK.scrub ? 3 + rnd * 4 : lc === 50 ? 6 + rnd * 7 : 8 + rnd * 12
   trees.push(+px.toFixed(1), +sampleGrid(height, px, pz).toFixed(2), +pz.toFixed(1), +scale.toFixed(1))
   if (m === MASK.forest || m === MASK.scrub) mapped++; else procedural++
 }
-log(`trees: ${trees.length / 4} (${mapped} in mapped forest/scrub, ${procedural} procedural on slopes)`)
+log(`trees: ${trees.length / 4} (${mapped} in mapped forest/scrub, ${procedural} ${landcover ? 'from satellite tree cover elsewhere' : 'procedural on slopes'})`)
 
 // Streams and rivers: ribbons draped on the terrain (visual only).
 const streams = features.filter(f => f.kind === 'waterway').map(f => ({ width: f.tags.waterway === 'river' ? 14 : 3, pts: densify(project(f.line), 6).map(v => +v.toFixed(1)) }))
@@ -654,12 +821,15 @@ const manifest = {
   stats: { roads: roads.length, buildings: buildings.length, buildingsWithHeight: tagged, trees: trees.length / 4, treesMapped: mapped, treesProcedural: procedural, terracedCells: terraced, barriers: barriers.length, poles: poles.length, polesFromOsm: osmPoles, wireSpans: wires.length },
   sources: [
     { data: 'Roads, buildings, water, land cover', name: 'OpenStreetMap', licence: 'ODbL 1.0', attribution: '© OpenStreetMap contributors', url: 'https://www.openstreetmap.org/copyright', retrieved: JSON.parse(readFileSync(region.osm, 'utf8')).osm3s?.timestamp_osm_base },
+    ...(region.extraBuildings ? [{ data: 'Buildings missing from OSM (traced from satellite imagery)', name: 'Microsoft Global ML Building Footprints', licence: 'ODbL 1.0', attribution: '© Microsoft', url: 'https://github.com/microsoft/GlobalMLBuildingFootprints', added: extraBuildings.length }] : []),
+    ...(region.landcover ? [{ data: 'Tree cover (where trees are placed)', name: region.landcover.name, licence: 'CC BY 4.0', attribution: '© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA WorldCover consortium', url: region.landcover.source }] : []),
     { data: 'Elevation', name: region.dem.name, licence: 'Copernicus DEM GLO-30 licence (free, worldwide, with attribution)', attribution: '© DLR e.V. 2010-2014 and © Airbus Defence and Space GmbH 2014-2018 provided under COPERNICUS by the European Union and ESA; all rights reserved', url: region.dem.source }
   ],
   approximations: [
     'Building heights: OSM height/levels where tagged, otherwise 1–5 floors estimated from footprint area',
     'Untagged road surfaces are assumed asphalt; road widths are per-class defaults unless width is tagged',
-    'Farmland terraces, lake depth and trees outside mapped forest/scrub are procedural',
+    landcover ? 'Trees stand where ESA WorldCover (10 m satellite land cover) shows tree cover; their exact spots, species and sizes are procedural. Small gardens that WorldCover classes as built-up get sparse procedural garden trees' : 'Trees outside mapped forest/scrub are procedural',
+    'Farmland terraces and lake depth are procedural',
     'Utility poles every 38 m along main and residential roads (and their wires) are procedural; OSM maps only 2 poles here. Walls and fences are OSM-mapped only',
     'Copernicus DEM is a surface model: some tree and building heights are included in the terrain'
   ]

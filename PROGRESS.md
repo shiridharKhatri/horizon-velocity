@@ -21,6 +21,29 @@ Running browser tests needs the cached Chromium build (the pinned 1255 build is 
 PLAYWRIGHT_CHROMIUM_EXECUTABLE="$HOME/Library/Caches/ms-playwright/chromium-1254/chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" npx playwright test --project=chromium
 ```
 
+## Clean HUD, 3D map, satellite-checked buildings and trees — 2026-11-29
+
+- **HUD:** the minimap is a round map with no text. The region name, the "M · Map" hint and the OSM line are gone; attribution stays in Credits.
+- **3D map (M), every region:** a live view of the actual world from above the car, with a gold arrow over it. Drag to orbit and tilt, scroll from 60 m to 3.2 km, close with M, Esc or ×. Haze is thinned while it's open. Code: `mode('map')` in `game.js`, the map branch of `camera.js`, `setMapView` in `geoworld.js`.
+- **Buildings checked against satellite data** (details in GEODATA):
+  - OSM footprints drawn over imagery line up with real rooftops, so all are kept.
+  - 640 buildings OSM lacks were added from Microsoft's satellite-traced footprints.
+- **Trees from satellite land cover (ESA WorldCover):** trees grow only where tree cover is detected, plus sparse garden trees in built-up cells. 66,382 trees in total, 1,365 in central Lakeside (was 479).
+- **Roofs:** flat grey concrete or blue, red and green tin, as in the imagery; they were all brown.
+- **Houses and trees in roads, broken roads** (user report). All four causes are fixed in the pipeline:
+  - **Trees:** the 5 m road grid missed narrow lanes, so trees and footprints landed on them. An exact distance-to-carriageway test now keeps trunks at least 2.5 m from the road edge and satellite footprints off roads.
+  - **Road widths:** untagged roads are narrowed to the gap between their buildings (110 roads, minimum 3 m). OSM houses still overlapping a road have their corners trimmed back to its edge (312), or are dropped if a wall still crosses it (30).
+  - **Broken roads:** 171 OSM footways, paths and pedestrian streets were never imported, so roads seemed to stop dead. They're now drawn as 2–4 m concrete lanes or gravel trails. A footway tagged `width=3800` (millimetres) is read as 3.8 m, not 3.8 km.
+  - **Junctions:** roads set the height and joining lanes conform. A footway had pulled Lakeside Road into a 28 cm bump. The R reset avoids lanes.
+- **Tests:** `npm test` 35/35. Chromium 13/14 in the full run. The failure is `wheel-contact.spec.js`, which is flaky. My changes pass it in 3 of 4 runs (worst −4.6 cm), and the committed HEAD `f3162b9` passes only 1 of 3 (−6.7 and −8.3 cm), so it predates this work. Still to investigate with the new cars' suspension.
+- **Frame rate** (Chromium, 1080p, Medium): Pokhara 60 FPS, 402 draws, 3.7 M triangles; Alpine 59.8 FPS.
+
+- **Boats** are floating physics bodies: 150 kg, buoyancy at five hull points, waves, mooring lines. The car pushes them; a test push moved one 10 m into the lake, where it floated.
+- **Shore:**
+  - the lake bed shelves from the outline, land outside always above water, and canopy cliffs at the shore are capped (no more dark slabs);
+  - there is a wet silt band at the waterline;
+  - water no longer depends on the sky's image-based light (suspected cause of the pink lake on one GPU, which I couldn't reproduce).
+
 ## Milestone 4: Phewa Lake, shore, vegetation, haze — 2026-11-29
 
 Compared against the Phewa Lake reference photo (Wikimedia, listed in GEODATA).

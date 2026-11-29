@@ -9,6 +9,8 @@ import { createLakesideKit } from './lakeside.js'
 // Objects on this layer also appear in the lake's planar reflection; small detail (grass,
 // wires, signs, railings, markings) is skipped there, which keeps the mirror pass cheap.
 export const REFLECT = 2
+// OSM footways, paths and pedestrian streets: drawn and drivable, but not where the car is reset.
+const LANES = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
 // Streaming radii in metres from the player.
 const LOAD = 950, UNLOAD = 1250, COLLIDE = 620, COLLIDE_DROP = 760
 const MASK = { road: 1, building: 2, water: 3, field: 4, forest: 5, scrub: 6, pavement: 7 }
@@ -101,6 +103,11 @@ function lakeMaterial(level) {
 // Water without a planar mirror (Low/Medium, small lakes): the same deep colour and Fresnel
 // as the mirror, with the sky colour standing in for the reflection. It does not use the
 // sky's prefiltered image-based light, so it looks the same on every GPU.
+// Roofs seen from the hills and the 3D map: mostly flat grey concrete slabs, the rest painted
+// corrugated tin, blue most often (satellite imagery of Lakeside). Multiplies the rock texture.
+const ROOFS = [[0.85, 0.83, 0.79], [0.85, 0.83, 0.79], [0.72, 0.7, 0.66], [0.85, 0.83, 0.79], [0.62, 0.6, 0.57], [0.3, 0.45, 0.78], [0.3, 0.45, 0.78], [0.72, 0.3, 0.24], [0.36, 0.55, 0.38], [0.95, 0.94, 0.9]]
+const roofColour = tone => ROOFS[(tone * 7 + 3) % ROOFS.length]
+
 function waterMaterial(skyTint) {
   const m = new T.MeshStandardNodeMaterial({ roughness: 0.12, metalness: 0 })
   m.envMapIntensity = 0
@@ -148,7 +155,7 @@ export async function makeGeoWorld(scene, physics, region) {
     // Centre dashes: white on Nepali city roads such as Lakeside Road (reference photos).
     yellow: new T.MeshStandardNodeMaterial({ color: 0xe6e3d6, roughness: 0.8 }),
     facade: facadeMaterial(texture('textures/facade/white_rough_plaster_diff.jpg', true), texture('textures/facade/rough_plaster_brick_diff.jpg', true), texture('textures/facade/rusty_metal_shutter_diff.jpg', true)),
-    roof: new T.MeshStandardNodeMaterial({ color: 0x8f8b84, roughness: 0.95, map: rock }),
+    roof: new T.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.92, map: texture('textures/facade/concrete_wall_006_diff.jpg', true), vertexColors: true }),
     wall: new T.MeshStandardNodeMaterial({ color: 0xcfc4b2, roughness: 0.95, map: rock, flatShading: true, side: T.DoubleSide }),
     fence: fenceMaterial(),
     pole: new T.MeshStandardNodeMaterial({ color: 0xb4b0a6, roughness: 0.9, map: rock }),
@@ -220,7 +227,7 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   // --- lakes and streams ------------------------------------------------------------------
-  let mirror = null
+  let mirror = null, mapView = false
   for (const lake of manifest.lakes) {
     const contour = r => { const pts = []; for (let i = 0; i < r.length; i += 2) pts.push(new T.Vector2(r[i], -r[i + 1])); return pts }
     const shape = new T.Shape(contour(lake.rings[0]))
@@ -282,7 +289,7 @@ export async function makeGeoWorld(scene, physics, region) {
   }
 
   function buildingMesh(c) {
-    const wall = { pos: [], uv: [], color: [], front: [], floorBase: [], index: [] }, roof = { pos: [], index: [] }, parapet = { pos: [], index: [] }
+    const wall = { pos: [], uv: [], color: [], front: [], floorBase: [], index: [] }, roof = { pos: [], index: [], color: [] }, parapet = { pos: [], index: [], color: [] }
     const col = new T.Color()
     for (const b of c.buildings) {
       let ring = b.ring.slice(0, -2) // drop closing point
@@ -312,13 +319,15 @@ export async function makeGeoWorld(scene, physics, region) {
         const ax = ring[i], az = ring[i + 1], bx = ring[(i + 2) % ring.length], bz = ring[(i + 3) % ring.length]
         const base = parapet.pos.length / 3
         parapet.pos.push(ax, b.top, az, bx, b.top, bz, bx, b.top + 0.9, bz, ax, b.top + 0.9, az)
+        for (let v = 0; v < 4; v++) parapet.color.push(0.82, 0.8, 0.76)
         parapet.index.push(base, base + 1, base + 2, base, base + 2, base + 3, base, base + 2, base + 1, base, base + 3, base + 2)
       }
       const contour = []
       for (let i = 0; i < ring.length; i += 2) contour.push(new T.Vector2(ring[i], ring[i + 1]))
       const tris = T.ShapeUtils.triangulateShape(contour, [])
       const base = roof.pos.length / 3
-      for (const v of contour) roof.pos.push(v.x, b.top, v.y)
+      const rc = roofColour(b.tone)
+      for (const v of contour) { roof.pos.push(v.x, b.top, v.y); roof.color.push(...rc) }
       for (const [a, bb, cc] of tris) roof.index.push(base + a, base + cc, base + bb)
     }
     const out = []
@@ -332,7 +341,7 @@ export async function makeGeoWorld(scene, physics, region) {
     }
     if (parapet.pos.length) {
       const g = new T.BufferGeometry()
-      g.setAttribute('position', new T.Float32BufferAttribute(parapet.pos, 3)); g.setIndex(parapet.index); g.computeVertexNormals()
+      g.setAttribute('position', new T.Float32BufferAttribute(parapet.pos, 3)); g.setAttribute('color', new T.Float32BufferAttribute(parapet.color, 3)); g.setIndex(parapet.index); g.computeVertexNormals()
       const uvs = new Float32Array(parapet.pos.length / 3 * 2)
       for (let i = 0; i < parapet.pos.length / 3; i++) { uvs[2 * i] = (parapet.pos[3 * i] + parapet.pos[3 * i + 2]) / 6; uvs[2 * i + 1] = parapet.pos[3 * i + 1] / 6 }
       g.setAttribute('uv', new T.BufferAttribute(uvs, 2))
@@ -340,7 +349,7 @@ export async function makeGeoWorld(scene, physics, region) {
     }
     if (roof.pos.length) {
       const g = new T.BufferGeometry()
-      g.setAttribute('position', new T.Float32BufferAttribute(roof.pos, 3)); g.setIndex(roof.index); g.computeVertexNormals()
+      g.setAttribute('position', new T.Float32BufferAttribute(roof.pos, 3)); g.setAttribute('color', new T.Float32BufferAttribute(roof.color, 3)); g.setIndex(roof.index); g.computeVertexNormals()
       const uvs = new Float32Array(roof.pos.length / 3 * 2)
       for (let i = 0; i < roof.pos.length / 3; i++) { uvs[2 * i] = roof.pos[3 * i] / 8; uvs[2 * i + 1] = roof.pos[3 * i + 2] / 8 }
       g.setAttribute('uv', new T.BufferAttribute(uvs, 2))
@@ -635,13 +644,15 @@ export async function makeGeoWorld(scene, physics, region) {
     for (const c of chunks.values()) {
       if (!c.colliders) continue
       for (const r of c.roads) {
+        // Recovery puts the car on a real road: footways and trails only as a last resort.
         if (r.bridge || r.width < 2.4) continue
+        const lane = LANES.has(r.kind) ? 900 : 0
         for (let k = 0; k < r.pts.length - 2; k += 2) {
           const ax = r.pts[k], az = r.pts[k+1], dx = r.pts[k+2]-ax, dz = r.pts[k+3]-az
           const t = Math.max(0, Math.min(1, ((p.x-ax)*dx + (p.z-az)*dz) / (dx*dx + dz*dz || 1)))
           const x = ax+t*dx, z = az+t*dz
           if (chunkAt(x,z) !== c) continue
-          candidates.push({ x, z, yaw: Math.atan2(dx,dz), d: (p.x-x)**2 + (p.z-z)**2 })
+          candidates.push({ x, z, yaw: Math.atan2(dx,dz), d: (p.x-x)**2 + (p.z-z)**2 + lane, kind: r.kind, name: r.name })
         }
       }
     }
@@ -698,10 +709,12 @@ export async function makeGeoWorld(scene, physics, region) {
       mirror.mesh.material = scale ? mirror.material : materials.water
       if (scale) mirror.reflection.reflector.resolutionScale = scale
     },
+    /** The 3D map looks from up to 3 km away: thin the haze while it is open. */
+    setMapView(on) { mapView = on },
     breakMarker() { return null },
     update(pos) {
       syncBoats()
-      if (scene.fog) { hazeColor.value.copy(scene.fog.color); hazeDensity.value = scene.fog.density * 3.5; waterSky.value.copy(scene.fog.color).multiplyScalar(scene.backgroundIntensity ?? 1) }
+      if (scene.fog) { hazeColor.value.copy(scene.fog.color); hazeDensity.value = scene.fog.density * 3.5 * (mapView ? 0.2 : 1); waterSky.value.copy(scene.fog.color).multiplyScalar(scene.backgroundIntensity ?? 1) }
       activeChunks = 0
       for (const c of chunks.values()) {
         const d = Math.hypot(c.x0 + size / 2 - pos.x, c.z0 + size / 2 - pos.z)
