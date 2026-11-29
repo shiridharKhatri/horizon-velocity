@@ -42,17 +42,16 @@ test('drive, camera, map, pause, reset and return to menu', async ({page}) => {
   await expect(button(page,'Free Roam')).toBeVisible()
   expect(errors).toEqual([])
 })
-test('circuit race: countdown, rivals, position HUD and reset on route', async ({page}) => {
+test('solo circuit practice: countdown, lap HUD and reset on route', async ({page}) => {
   const errors=[]
   page.on('pageerror',e=>errors.push(e.message))
   await page.goto('/')
-  await button(page,'Race').click()
-  await page.getByLabel('Rival difficulty').selectOption('Easy')
-  await button(page,/Start circuit race/).click()
+  await button(page,'Time Trial').click()
+  await button(page,/Start circuit practice/).click()
   await expect(page.getByTestId('countdown')).toBeVisible({timeout:45000})
   const hud=page.getByTestId('race-hud')
   await expect(hud).toContainText('LAP 1/3')
-  await expect(hud).toContainText('/4')
+  await expect(hud).not.toContainText('P1')
   await expect(page.getByTestId('countdown')).toBeHidden({timeout:6000})
   const speed=page.getByTestId('speed')
   await page.keyboard.down('w')

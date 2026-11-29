@@ -523,3 +523,86 @@ article h3 {
 }
 article details { margin: 16px 0; }
 article summary { cursor: pointer; }
+
+.onlineOverlay {
+  place-items: center start;
+  padding: 18px clamp(16px, 4vw, 64px);
+  background: none;
+  backdrop-filter: none;
+  pointer-events: none;
+}
+.onlinePanel {
+  pointer-events: auto;
+  width: min(480px, 100%);
+  max-height: min(95dvh, 900px);
+  padding: clamp(16px, 2.2vw, 28px);
+  background: #151d20f5;
+}
+.onlineHeader, .pitCode, .onlineActions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.onlineHeader h2 { margin: 0; font-family: var(--display); letter-spacing: -.025em; }
+.onlinePanel h3 { margin: 15px 0 6px; font-size: 19px; }
+.onlinePanel h3 span { color: #d2d9d4; font-size: 14px; margin-left: 8px; }
+.onlinePanel fieldset { padding: 0; margin: 0; border: 0; min-width: 0; }
+.onlinePanel label { padding: 4px 0; min-height: 44px; }
+.onlinePanel input, .onlinePanel select {
+  min-width: 0;
+  max-width: 64%;
+  padding: 8px 9px;
+  color: var(--ink);
+  background: #273333;
+  border: 1px solid #687570;
+}
+.onlinePanel .inviteLink { width: 100%; max-width: 100%; }
+.pitCode { padding: 10px 0 6px; }
+.pitCode strong { font: 600 22px var(--display); letter-spacing: .12em; }
+.onlinePanel button:not(.launch) { min-height: 44px; padding: 8px; }
+.onlinePanel button:not(.launch):hover { color: var(--accent); }
+.onlinePanel button:disabled { opacity: .58; cursor: default; }
+.onlineActions { justify-content: flex-start; gap: 6px; margin-top: 14px; }
+.onlineActions .launch { margin: 0; min-height: 44px; }
+.onlinePanel .onlineNote { font-size: 13px; margin: 8px 0 0; }
+.onlinePanel [role="alert"] { color: #ffd0b0; }
+.pitRoster { padding: 0; margin: 0; list-style: none; }
+.pitRoster li {
+  display: grid;
+  grid-template-columns: 9px minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  min-height: 46px;
+  border-top: 1px solid var(--line);
+}
+.pitRoster li strong, .pitRoster li small { display: block; overflow-wrap: anywhere; }
+.pitRoster li small { color: #c3ccc6; }
+.pitRoster .raceReady { color: var(--accent); }
+.paintChip { width: 6px; height: 23px; border: 1px solid #ffffff55; }
+.remoteDriver {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 4px 8px;
+  pointer-events: none;
+  color: #fff8e8;
+  background: #101619db;
+  border-bottom: 1px solid var(--accent);
+  white-space: nowrap;
+}
+.onlineDrive {
+  position: absolute;
+  right: 24px;
+  top: 80px;
+  padding: 10px 14px;
+  background: #151d20ed;
+}
+.onlineDrive ul { margin: 4px 0 8px; padding-left: 17px; }
+.onlineDrive button { min-height: 40px; color: var(--accent); }
+@media (max-width: 540px) {
+  .onlineOverlay { place-items: end center; }
+  .onlinePanel { max-height: 81dvh; }
+  .onlineDrive { right: 8px; top: 66px; }
+}

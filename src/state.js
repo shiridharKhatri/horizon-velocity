@@ -1,4 +1,3 @@
-import { difficulties } from "./config/race.js";
 import { regions } from "./config/regions.js";
 import { cars } from "./config/cars.js";
 import { defaultBindings } from "./engine/input.js";
@@ -28,7 +27,6 @@ export const defaults = {
   paint: "#bbc3c5",
   best: 0,
   // Circuit progression
-  difficulty: "Medium",
   region: "alpine",
   car: cars[0].id,
   races: 0,
@@ -54,7 +52,6 @@ export function sanitize(raw = {}) {
   p.scale = Math.max(0.5, Math.min(1.5, p.scale));
   p.volume = Math.max(0, Math.min(1, p.volume));
   if (!/^#[a-f0-9]{6}$/i.test(p.paint)) p.paint = defaults.paint;
-  if (!(p.difficulty in difficulties)) p.difficulty = defaults.difficulty;
   if (!regions.some((r) => r.id === p.region)) p.region = defaults.region;
   if (!cars.some((c) => c.id === p.car)) p.car = defaults.car;
   for (const key of ["best", "races", "wins", "bestRace", "bestLap"])

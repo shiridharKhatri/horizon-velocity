@@ -10,14 +10,16 @@
     "test": "vitest run tests --exclude '**/*.spec.js'",
     "test:browser": "playwright test",
     "build:region": "node scripts/geo/build-region.mjs",
-    "verify:region": "node scripts/geo/verify-region.mjs"
+    "verify:region": "node scripts/geo/verify-region.mjs",
+    "multiplayer": "node server/multiplayer.js"
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "^0.21.0",
     "lucide-react": "^1.82.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
-    "three": "^0.187.0"
+    "three": "^0.187.0",
+    "ws": "^8.23.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.65.1",

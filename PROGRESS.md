@@ -2,6 +2,18 @@
 
 Spec: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Knowledge graph: `graphify-out/` (query with `graphify query "<q>" --budget 600`).
 
+## Multiplayer overhaul · Milestone 1 — 2026-11-29
+
+- **Completed.** Added invite-only Free Roam on Alpine Frontier and Pokhara with random room codes, aliases, vehicle selection, ready checks, host settings, player removal, reconnect and host migration. The lobby uses the existing live 3D vehicle showcase. Hosts can reopen the lobby for everyone. Solo Free Roam, the Vista time trial and three-lap circuit practice remain available. Removed AI vehicles and rival difficulty from the game.
+- **Synchronization.** The Node server owns the room and session phase. Browsers send validated poses up to 20 times per second. Remote models use a 160 ms interpolation buffer, independent wheel motion, synchronized lights and paint, a distance cutoff, and no collision bodies. Networked wear is an aggregate value. Localized damage remains local.
+- **Modified files.** `server/multiplayer.js`, `src/online/`, `src/engine/remoteCars.js`, `src/engine/game.js`, `src/main.jsx`, `src/style.css`, `src/config/race.js`, `src/state.js`, package and Playwright configuration, and the related tests. Removed `src/engine/rivals.js` and `src/gameplay/opponents.js`.
+- **Dependency and assets.** Added `ws` 8.23.1 (MIT). Reused the bundled vehicles, terrain, materials and audio with attribution in the existing manifests. No new art or audio downloads.
+- **Verification.** `npm test` passed 34 tests. `npm run build` passed with the existing chunk-size, Lucide directive and HDR loader warnings. Chromium passed 7/7 across `tests/browser.spec.js` and `tests/multiplayer.spec.js`. Two independent contexts joined via the invite URL and verified distinct vehicle models, live movement, intermediate interpolated poses, invalid code handling, guest permission denial, reconnection and reload, host migration, removal, leave and lobby return. A separate run shared Pokhara's local coordinates. Reviewed captured desktop and 375 px lobbies, two Alpine vehicles and Pokhara gameplay in the Playwright outputs.
+- **Performance on this Mac, headless Chromium.** Alpine with two active 1280×720 viewports at Low measured 60.0 FPS mean and 16.7 ms p95 frame interval on the observing client over 2.6 seconds. It received 49 snapshots for the moving car and rendered 112 positions between received samples. The single-car Medium 1920×1080 sample measured 59.9 FPS mean and 16.7 ms p95. The car was stationary in that sample. These are different settings and workloads.
+- **Limits and deployment.** Local two-client verification only. Public HTTPS/WSS hosting, external links, eight-player load and other browsers were outside this run. Rooms and reconnect tokens are in memory. Vehicle movement is client-authoritative. See [Multiplayer setup and authority](docs/MULTIPLAYER.md).
+- **Git checkpoint.** `checkpoint/private-multiplayer-base` points to `8a53cbb`.
+- **Next milestone.** Server-validated human races, countdown and results, robust ordered gate crossing and a roadside checkpoint presentation.
+
 ## Audit — 2026-11-28 (handoff from Codex)
 
 Environment: Node 22.19.0, npm 10.9.3, Vite 8.4, Three 0.187 (WebGPURenderer), Rapier 0.21, React 19.3.

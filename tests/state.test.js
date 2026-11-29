@@ -16,12 +16,11 @@ it("recovers preferences and clamps render resolution", () => {
 });
 it("validates circuit progression", () => {
   expect(
-    sanitize({ difficulty: "Insane", races: -3, wins: 9, bestLap: NaN }),
-  ).toMatchObject({ difficulty: "Medium", races: 0, wins: 0, bestLap: 0 });
-  expect(sanitize({ races: 4, wins: 2, difficulty: "Hard" })).toMatchObject({
+    sanitize({ races: -3, wins: 9, bestLap: NaN }),
+  ).toMatchObject({ races: 0, wins: 0, bestLap: 0 });
+  expect(sanitize({ races: 4, wins: 2 })).toMatchObject({
     races: 4,
     wins: 2,
-    difficulty: "Hard",
   });
 });
 it("round trips local preferences and recovers corrupt saves", () => {

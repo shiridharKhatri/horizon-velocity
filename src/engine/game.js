@@ -11,9 +11,10 @@ import { atmosphere } from "./atmosphere.js";
 import { MotorSound } from "./audio.js";
 import { checkpoints } from "../state.js";
 import { createTrack } from "../gameplay/track.js";
-import { createRace, updateRace, positionOf, standings } from "../gameplay/race.js";
-import { circuit, difficulties } from "../config/race.js";
-import { makeRivals } from "./rivals.js";
+import { createRace, updateRace } from "../gameplay/race.js";
+import { circuit } from "../config/race.js";
+import { createRemoteCars } from "./remoteCars.js";
+import { snapshotInterval } from "../online/protocol.js";
 import { createPhysicsDebug } from "./physicsDebug.js";
 import { createCameraRig, cameraViews } from "./camera.js";
 import { createRenderPipeline } from "./render.js";
@@ -47,8 +48,11 @@ export async function createGame(host, settings, emit) {
     last = 0,
     hudTime = 0,
     race = null,
-    rivals = null,
-    rivalsLoading = null,
+    online = null,
+    unsubscribe,
+    poseSeq = 0,
+    poseCut = 0,
+    lastSent = -Infinity,
     playerS = 0,
     orbit = 0.9,
     zoom = 6,
@@ -66,12 +70,14 @@ export async function createGame(host, settings, emit) {
   const audio = new MotorSound(),
     q = new T.Quaternion(),
     viewSize = new T.Vector2();
+  const remotes = createRemoteCars(scene, host);
   function dispose() {
     disposed = true;
     cancelAnimationFrame(frame);
     observer?.disconnect();
     input?.dispose();
-    rivals?.dispose();
+    unsubscribe?.();
+    remotes.dispose();
     audio.dispose();
     climate?.dispose();
     frame_?.dispose();
@@ -229,6 +235,7 @@ export async function createGame(host, settings, emit) {
         }
         if (!candidate && world.nearestRoad) return;
         physics.reset(candidate);
+        poseCut++;
         car.repair();
         wear = 0;
         input.clear();
@@ -260,10 +267,7 @@ export async function createGame(host, settings, emit) {
     // Real regions have no race route yet; races run on Alpine Frontier.
     const track = world.route.length ? createTrack(world.route) : null,
       spot = {},
-      holdStill = { throttle: 0, brake: 0, steer: 0, handbrake: true },
-      racers = [],
-      playerRacer = { id: "player", s: 0, lane: 0, v: 0 },
-      reference = { height: 0.56, wheels: [-0.25, -0.25, -0.25, -0.25] };
+      holdStill = { throttle: 0, brake: 0, steer: 0, handbrake: true };
     const solo = {};
     function finishRace() {
       const r = race.racers.player;
@@ -272,16 +276,8 @@ export async function createGame(host, settings, emit) {
         emit("raceFinish", {
           kind: "circuit",
           time: r.finish,
-          position: positionOf(race, "player"),
-          total: Object.keys(race.racers).length,
           bestLap: Math.min(...r.lapTimes),
           lapTimes: r.lapTimes,
-          standings: standings(race).map((x) => ({
-            id: x.id,
-            name: x.id === "player" ? "You" : rivals.names[x.id],
-            time: x.finish,
-            lap: x.lap,
-          })),
         });
     }
     const marker = new T.Mesh(
@@ -326,21 +322,14 @@ export async function createGame(host, settings, emit) {
               (Number.isFinite(terrainY) && posNow.y < terrainY - 8)
             ) {
               const at = world.nearestRoad(posNow);
-              if (at) { physics.reset(at); rig.cut(); }
+              if (at) { physics.reset(at); poseCut++; rig.cut(); }
             }
             acc -= 1 / 60;
             if (race && race.phase !== "finished") {
               const now = physics.pose(1).position;
               playerS = track.project(now.x, now.z, playerS);
-              playerRacer.s = playerS;
-              playerRacer.v = physics.pose(1).speed / 3.6;
-              racers.length = 0;
-              racers.push(playerRacer);
-              rivals?.racers(racers);
-              rivals?.step(1 / 60, race.phase === "running", racers);
-              const positions = rivals && race.kind === "circuit" ? rivals.positions() : solo;
-              positions.player = now;
-              for (const event of updateRace(race, 1 / 60, positions))
+              solo.player = now;
+              for (const event of updateRace(race, 1 / 60, solo))
                 if (event.type === "finish" && event.id === "player") finishRace();
             }
           }
@@ -370,11 +359,14 @@ export async function createGame(host, settings, emit) {
         inspection?.update(clock, pose);
         grass.update(camera.position);
         effects.update(mode === "drive" ? dt : 0, world.heightAt);
-        if (race && pose.wheels.every((w) => w.contact)) {
-          reference.height = p.y - track.sample(playerS, spot).y;
-          pose.wheels.forEach((w, i) => (reference.wheels[i] = w.y));
+        if (online && now - lastSent >= snapshotInterval) {
+          lastSent = now;
+          online.client.pose(online.run, {
+            seq: poseSeq++, cut: poseCut, position: p.toArray(), rotation: pose.quaternion.toArray(),
+            wheels: pose.wheels.map((w) => [w.y, w.rotation, w.steering]),
+            braking: control.brake > .08, lit, wear,
+          });
         }
-        rivals?.render(acc * 60, mode === "drive" ? dt : 0, reference, camera.position);
         q.copy(pose.quaternion);
         // The menu shows the car on a slow cinematic orbit, framed right of the menu column.
         if (mode === "showcase") orbit += (dt || 0) * 0.07;
@@ -397,6 +389,7 @@ export async function createGame(host, settings, emit) {
           cameraSensitivity: settings.cameraSensitivity,
           reducedMotion: settings.reducedMotion,
         });
+        if (online) remotes.render(now, camera, p, mode === "drive");
         if (mapArrow.visible) {
           const size = map.distance * 0.018, f = mapArrow.userData.f ??= new T.Vector3();
           f.set(0, 0, 1).applyQuaternion(pose.quaternion);
@@ -474,8 +467,6 @@ export async function createGame(host, settings, emit) {
               gates: gates.length,
               lap: Math.min(race.racers.player.lap + 1, race.laps),
               laps: race.laps,
-              position: positionOf(race, "player"),
-              total: Object.keys(race.racers).length,
             },
             view,
           });
@@ -502,12 +493,22 @@ export async function createGame(host, settings, emit) {
       whenCarReady: () => switchingCar,
       configure,
       dispose,
+      online(client, room, self) {
+        const run = room?.phase === "driving" ? room.run : null;
+        if (run !== (online?.run ?? null)) {
+          unsubscribe?.();
+          unsubscribe = null;
+          remotes.dispose();
+          online = run === null ? null : { client, run };
+          if (online) unsubscribe = client.subscribe(remotes.receive);
+        }
+        if (online) remotes.records(room.players, self);
+      },
       action,
       mode(v) {
         if (v === "showcase" && mode !== "showcase") {
           // Park at the start line for the menu backdrop.
           race = null;
-          rivals?.stop();
           home();
           for (let i = 0; i < 90; i++) physics.step(1 / 60, {}, 1);
           rig.cut();
@@ -529,22 +530,33 @@ export async function createGame(host, settings, emit) {
         if (v === "paused") { audio.update(0, 0); audio.scrape(null, 0); }
       },
       /** kind: false for free roam, "trial" or "circuit". */
-      async start(kind) {
-        if (kind === "circuit" && !rivals) {
-          rivalsLoading ??= makeRivals(scene, physics, track);
-          rivals = await rivalsLoading;
-          if (disposed) return;
-        }
+      async start(kind, slot) {
         if (!world.route.length) kind = false; // races need a route (Alpine Frontier)
         home();
         // Real regions: ?at=lat,lon[,heading°] starts the car at those coordinates.
         const at = new URLSearchParams(location.search).get("at")?.split(",").map(Number);
-        if (world.toLocal && at?.length >= 2 && at.every(Number.isFinite)) {
+        if (slot == null && world.toLocal && at?.length >= 2 && at.every(Number.isFinite)) {
           const p = world.toLocal(at[0], at[1]);
           await world.prepare(p.x, p.z);
+          if (disposed) return;
           const yaw = Math.PI - ((at[2] || 0) * Math.PI) / 180; // compass heading: 0 = north
           physics.reset({ position: { x: p.x, y: world.heightAt(p.x, p.z) + 1.2, z: p.z }, yaw });
         }
+        if (slot > 0 && track) {
+          const p = track.sample(slot * 8);
+          physics.reset({ position: { x: p.x, y: p.y + .8, z: p.z }, yaw: p.yaw });
+        } else if (slot > 0 && world.spawn && world.nearestRoad) {
+          const { position, yaw } = world.spawn;
+          const at = world.nearestRoad({
+            x: position.x + Math.sin(yaw) * slot * 8, z: position.z + Math.cos(yaw) * slot * 8,
+          }, yaw);
+          if (at) {
+            await world.prepare(at.position.x, at.position.z);
+            if (disposed) return;
+            physics.reset(at);
+          }
+        }
+        poseCut++;
         car.repair();
         wear = 0;
         physics.setDamage(0);
@@ -552,19 +564,16 @@ export async function createGame(host, settings, emit) {
         rig.cut();
         playerS = 0;
         if (kind === "circuit") {
-          rivals.start(circuit.grid, (difficulties[settings.difficulty] ?? difficulties.Medium).skill);
           race = createRace({
             kind,
             gates,
             laps: circuit.laps,
             countdown: circuit.countdown,
-            ids: ["player", ...rivals.ids],
+            ids: ["player"],
           });
         } else {
-          rivals?.stop();
           race = kind ? createRace({ kind: "trial", gates, laps: 1 }) : null;
         }
-        this.mode("drive");
       },
       look(dx, dy) {
         if (mode === "drive") rig.look(dx, dy, settings.cameraSensitivity);

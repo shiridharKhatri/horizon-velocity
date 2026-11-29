@@ -12,16 +12,21 @@ import {
   Camera,
 } from "lucide-react";
 import { defaults, presets, readSave, save } from "./state";
-import { circuit, difficulties } from "./config/race";
+import { circuit } from "./config/race";
 import { handling } from "./config/handling";
 import { regions, regionById } from "./config/regions";
 import { cars, carById } from "./config/cars";
+import { createOnlineClient } from "./online/client.js";
+import { OnlineMenu } from "./online/OnlineMenu.jsx";
 import "./style.css";
+
+const invite = /^\/join\/([^/]+)\/?$/.exec(location.pathname)?.[1]?.toUpperCase() ?? "";
 
 // Main menu entries: [id, label, detail].
 const menu = [
   ["drive", "Free Roam", "Alpine Frontier · open roads"],
-  ["race", "Race", "Alpine Circuit · Vista time trial"],
+  ["online", "Online", "Private sessions with friends"],
+  ["race", "Time Trial", "Alpine Circuit · Vista time trial"],
   ["garage", "Garage", "Paint, finish and car details"],
   ["settings", "Settings", "Graphics, audio and controls"],
   ["credits", "Credits", "Assets and licences"],
@@ -59,7 +64,7 @@ function FrontEnd({ onSelect, prefs, car, ready, onMute, onFullscreen }) {
           <span>Driver</span>
           <strong>Local profile</strong>
           <span>
-            {prefs.wins} wins · {prefs.races} races
+            {prefs.races} circuit runs
           </span>
         </div>
       </div>
@@ -228,14 +233,22 @@ function RoadMap({ route, hud, large }) {
   );
 }
 function App() {
-  const [screen, S] = useState("menu"),
+  const [screen, S] = useState(invite ? "online" : "menu"),
     [prefs, P] = useState(readSave),
     [hud, H] = useState({}),
     [error, E] = useState(""),
     [ready, B] = useState(false),
     [back, K] = useState("menu"),
     [result, F] = useState({}),
-    [controls, J] = useState(false);
+    [controls, J] = useState(false),
+    [network, setNetwork] = useState({}),
+    [preview, setPreview] = useState(null),
+    [inviteCode, setInviteCode] = useState(invite);
+  const net = useRef(null), session = useRef(null), navigation = useRef(0);
+  if (!net.current) net.current = createOnlineClient(setNetwork);
+  const client = net.current;
+  const { room, id, status } = network;
+  const self = room?.players.find((p) => p.id === id);
   const host = useRef(),
     game = useRef(),
     pending = useRef(),
@@ -274,7 +287,7 @@ function App() {
             ? "photo"
             : s === "map"
               ? "map"
-              : s === "menu"
+              : (s === "menu" || (s === "online" && !session.current))
               ? "showcase"
               : "paused",
     );
@@ -302,7 +315,7 @@ function App() {
       F({ ...data, pb });
       change({
         races: p.races + 1,
-        wins: p.wins + (data.position === 1 ? 1 : 0),
+        wins: p.wins,
         bestRace: pb ? data.time : p.bestRace,
         bestLap:
           !p.bestLap || data.bestLap < p.bestLap ? data.bestLap : p.bestLap,
@@ -336,7 +349,8 @@ function App() {
         go(s === "photo" ? "drive" : "photo");
     }
   }
-  async function openGame(destination, race = false, regionId) {
+  async function openGame(destination, race = false, regionId, run = null) {
+    const ticket = ++navigation.current;
     // race: false (free roam), "trial" or "circuit". regionId switches world if needed.
     E("");
     go("loading");
@@ -349,7 +363,7 @@ function App() {
         pending.current = null;
         B(false);
       }
-      if (wanted !== latest.current.prefs.region) change({ region: wanted });
+      if (!run && destination === "drive" && wanted !== latest.current.prefs.region) change({ region: wanted });
       if (!game.current) {
         pending.current ??= import("./engine/game").then((m) =>
           m.createGame(
@@ -361,11 +375,17 @@ function App() {
         game.current = await pending.current;
         B(true);
       }
+      if (ticket !== navigation.current) return;
+      if (run) game.current.configure({ ...latest.current.prefs, ...run.settings, ...run.vehicle });
       await game.current.whenCarReady?.();
-      if (destination === "drive") await game.current.start(race);
+      if (ticket !== navigation.current) return;
+      if (destination === "drive") await game.current.start(race, run?.vehicle.slot);
+      if (ticket !== navigation.current) return;
+      if (run) game.current.online(client, client.state().room, client.state().id);
       go(destination);
     } catch (e) {
       pending.current = null;
+      if (ticket !== navigation.current) return;
       E(e.message);
       go("error");
     }
@@ -383,12 +403,31 @@ function App() {
   }
   useEffect(() => {
     save(prefs);
-    game.current?.configure(prefs);
-  }, [prefs]);
+    const vehicle = self ? { car: self.car, paint: self.paint, finish: self.finish } :
+      screen === "online" && preview ? { car: preview } : {};
+    game.current?.configure({ ...prefs, ...(session.current?.settings ?? {}), ...vehicle });
+  }, [prefs, self?.car, self?.paint, self?.finish, preview, screen === "online", ready]);
+  useEffect(() => {
+    if (room?.phase === "driving" && self) {
+      if (session.current?.run !== room.run || session.current?.code !== room.code) {
+        const run = { run: room.run, code: room.code, settings: room.settings,
+          vehicle: { car: self.car, paint: self.paint, finish: self.finish, slot: self.slot } };
+        session.current = run;
+        openGame("drive", false, room.settings.region, run);
+      } else game.current?.online(client, room, id);
+    } else if (session.current) {
+      session.current = null;
+      navigation.current++;
+      game.current?.online(client, null);
+      go("online");
+    }
+  }, [room, id]);
   useEffect(() => {
     alive.current = true;
     // Start the engine behind the menu so the front end shows the live scene.
-    openGame("menu");
+    openGame(invite ? "online" : "menu").finally(() => {
+      if (alive.current) client.restore(invite);
+    });
     const blur = () => {
       if (latest.current.screen === "drive") go("pause");
     };
@@ -404,6 +443,7 @@ function App() {
       alive.current = false;
       window.removeEventListener("blur", blur);
       document.removeEventListener("pointerlockchange", lockChange);
+      client.dispose();
       if (pending.current)
         pending.current.then((g) => g.dispose()).catch(() => {});
     };
@@ -422,7 +462,7 @@ function App() {
   ].includes(screen);
   const gameView =
     ["drive", "pause", "garage", "photo", "map", "result"].includes(screen) ||
-    (screen === "menu" && ready) ||
+    (["menu", "online"].includes(screen) && ready) ||
     (screen === "settings" && back === "pause");
   return (
     <main>
@@ -474,6 +514,17 @@ function App() {
           }
         />
       )}
+      {screen === "online" && (
+        <OnlineMenu client={client} state={network} invite={inviteCode} prefs={prefs} onPreview={setPreview} onResume={() => go("drive")}
+          onClose={() => { navigation.current++; history.replaceState(null, "", "/"); setInviteCode(""); go("menu"); }} />
+      )}
+      {room?.phase === "driving" && ["drive", "pause"].includes(screen) && (
+        <aside className="onlineDrive" aria-label="Session drivers">
+          <strong>{status === "reconnecting" ? "Reconnecting…" : "Session drivers"}</strong>
+          <ul>{room.players.map((p) => <li key={p.id}>{p.name}{p.connected ? "" : " · Disconnected"}</li>)}</ul>
+          {screen === "drive" && <button onClick={() => go("pause")}>Session options</button>}
+        </aside>
+      )}
       {screen === "drive" && (
         <>
           <div className="gameTop">
@@ -509,10 +560,6 @@ function App() {
             <div className="raceHUD" data-testid="race-hud">
               {hud.race.kind === "circuit" ? (
                 <>
-                  <b>
-                    P{hud.race.position}
-                    <small>/{hud.race.total}</small>
-                  </b>
                   <span>
                     LAP {hud.race.lap}/{hud.race.laps}
                   </span>
@@ -578,7 +625,7 @@ function App() {
               <>
                 <h2>Engine unavailable</h2>
                 <p>{error}</p>
-                <button onClick={() => go("menu")}>Main menu</button>
+                <button onClick={() => go(room ? "online" : "menu")}>{room ? "View lobby" : "Main menu"}</button>
               </>
             ) : null}
             {screen === "settings" && (
@@ -705,22 +752,7 @@ function App() {
               <>
                 <Flag />
                 <h2>{circuit.name}</h2>
-                <p>
-                  {circuit.laps} laps against three rivals. Pass every gate in
-                  order; missed gates do not count.
-                </p>
-                <label>
-                  Rival difficulty
-                  <select
-                    aria-label="Rival difficulty"
-                    value={prefs.difficulty}
-                    onChange={(e) => change({ difficulty: e.target.value })}
-                  >
-                    {Object.keys(difficulties).map((d) => (
-                      <option key={d}>{d}</option>
-                    ))}
-                  </select>
-                </label>
+                <p>Practice the circuit over {circuit.laps} solo laps. Pass every gate in order to record a time.</p>
                 <label>
                   Best race · best lap
                   <strong>
@@ -728,17 +760,11 @@ function App() {
                     {prefs.bestLap ? fmt(prefs.bestLap) : "—"}
                   </strong>
                 </label>
-                <label>
-                  Wins
-                  <strong>
-                    {prefs.wins} / {prefs.races}
-                  </strong>
-                </label>
                 <button
                   className="launch"
                   onClick={() => openGame("drive", "circuit", "alpine")}
                 >
-                  Start circuit race <ArrowRight />
+                  Start circuit practice <ArrowRight />
                 </button>
                 <h3>Vista time trial</h3>
                 <p>One solo lap through all 12 gates.</p>
@@ -756,31 +782,11 @@ function App() {
                 <Flag />
                 {result.kind === "circuit" ? (
                   <>
-                    <h2>
-                      {result.position === 1
-                        ? "Victory"
-                        : `Finished P${result.position}`}
-                    </h2>
+                    <h2>Practice complete</h2>
                     <p>
                       {fmt(result.time)} · best lap {fmt(result.bestLap)}
                       {result.pb ? " · new personal best" : ""}
                     </p>
-                    <ol className="standings">
-                      {result.standings.map((r, i) => (
-                        <li
-                          key={r.id}
-                          className={r.id === "player" ? "you" : ""}
-                        >
-                          <span>P{i + 1}</span>
-                          <span>{r.name}</span>
-                          <span>
-                            {r.time !== null
-                              ? fmt(r.time)
-                              : `Lap ${Math.min(r.lap + 1, circuit.laps)}`}
-                          </span>
-                        </li>
-                      ))}
-                    </ol>
                   </>
                 ) : (
                   <>
@@ -789,7 +795,7 @@ function App() {
                   </>
                 )}
                 <button onClick={() => openGame("drive", result.kind)}>
-                  Race again
+                  Drive again
                 </button>
                 <button onClick={() => go("menu")}>Main menu</button>
               </>
@@ -807,7 +813,10 @@ function App() {
                     },
                   ],
                   ["Settings", () => panel("settings")],
-                  ["Main menu", () => go("menu")],
+                  ...(room ? [
+                    ["View lobby", () => go("online")],
+                    ["Leave room", () => client.command({ type: "leave" })],
+                  ] : [["Main menu", () => go("menu")]]),
                 ].map(([n, f]) => (
                   <button className="row" key={n} onClick={f}>
                     {n}
