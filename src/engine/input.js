@@ -1,16 +1,17 @@
 export const defaultBindings = {
   throttle: ['KeyW', 'ArrowUp'], brake: ['KeyS', 'ArrowDown'],
   left: ['KeyA', 'ArrowLeft'], right: ['KeyD', 'ArrowRight'], handbrake: ['Space'],
-  camera: ['KeyC'], reset: ['KeyR'], fullscreen: ['KeyF'], lights: ['KeyL'],
-  map: ['KeyM'], pause: ['Escape'], photo: ['KeyP'], shiftUp: ['KeyE'], shiftDown: ['KeyQ']
+  boost: ['ShiftLeft', 'ShiftRight'], camera: ['KeyC'], reset: ['KeyR'], fullscreen: ['KeyF'], lights: ['KeyL'],
+  map: ['KeyM'], pause: ['Escape'], photo: ['KeyP'], shiftUp: ['KeyE'], shiftDown: ['KeyQ'], item: ['KeyX']
 }
-const driving = new Set(['throttle','brake','left','right','handbrake'])
+const driving = new Set(['throttle','brake','left','right','handbrake','boost'])
 export function deadZone(value, threshold = 0.12) {
   return Math.sign(value) * Math.max(0, Math.abs(value) - threshold) / (1 - threshold)
 }
 
 export class Input {
   constructor(onAction = () => {}, bindings = {}, target = globalThis.window) {
+    this.onAction = onAction
     this.down = new Set()
     this.state = {}
     this.device = 'Keyboard'
@@ -49,7 +50,7 @@ export class Input {
   }
   clear() {
     this.down.clear()
-    Object.assign(this.state, {throttle: 0, brake: 0, steer: 0, handbrake: false})
+    Object.assign(this.state, {throttle: 0, brake: 0, steer: 0, handbrake: false, boost: false})
   }
   sample(dt) {
     if (this.target?.document?.hidden) { this.clear(); return this.state }
@@ -72,6 +73,11 @@ export class Input {
     s.steer += (targetSteer - s.steer) * steerBlend
     s.throttle += (targetThrottle - s.throttle) * rate(targetThrottle < s.throttle ? 50 : 22)
     s.brake += (targetBrake - s.brake) * rate(targetBrake < s.brake ? 50 : 32)
+    s.boost = Boolean(key('boost') || pad?.buttons[1]?.pressed)
+    // Gamepad X / square uses the held race item (edge-triggered, like the keyboard key).
+    const itemButton = Boolean(pad?.buttons[2]?.pressed)
+    if (itemButton && !this.padItem) this.onAction?.('item')
+    this.padItem = itemButton
     s.handbrake = Boolean(key('handbrake') || pad?.buttons[0]?.pressed)
     return s
   }

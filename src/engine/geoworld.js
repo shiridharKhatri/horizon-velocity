@@ -5,6 +5,7 @@ import { createProjection, curvatureDrop } from '../geo/projection.js'
 import { terrainHeight, buildRoadSurfaces } from '../geo/road-surface.js'
 import { pineGeometry, needleMaterial, terrainMaterial, loadSky, broadleafGeometry, broadTrunkGeometry, leafTexture, barkMaterial } from './nature.js'
 import { createLakesideKit } from './lakeside.js'
+import { yieldToBrowser } from './loading.js'
 
 // Objects on this layer also appear in the lake's planar reflection; small detail (grass,
 // wires, signs, railings, markings) is skipped there, which keeps the mirror pass cheap.
@@ -204,18 +205,31 @@ export async function makeGeoWorld(scene, physics, region) {
   {
     const { cols, rows, west, north, dLon, dLat } = distantInfo
     const pos = new Float32Array(cols * rows * 3)
-    for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) {
-      const p = proj.toLocal(north - j * dLat, west + i * dLon), k = j * cols + i
-      let h = distantHeights[k] - curvatureDrop(Math.hypot(p.x, p.z))
-      // Sink under the detailed region and under lakes so the near meshes always win.
-      if (Math.abs(p.x) < half + 150 && Math.abs(p.z) < half + 150) h -= 35
-      else if (inLake(p.x, p.z)) h -= 6
-      pos.set([p.x, h, p.z], k * 3)
+    for (let j = 0; j < rows; j++) {
+      if (j && j % 24 === 0) await yieldToBrowser()
+      for (let i = 0; i < cols; i++) {
+        const p = proj.toLocal(north - j * dLat, west + i * dLon), k = (j * cols + i) * 3
+        let h = distantHeights[k / 3] - curvatureDrop(Math.hypot(p.x, p.z))
+        // Sink under the detailed region and under lakes so the near meshes always win.
+        if (Math.abs(p.x) < half + 150 && Math.abs(p.z) < half + 150) h -= 35
+        else if (inLake(p.x, p.z)) h -= 6
+        pos[k] = p.x; pos[k + 1] = h; pos[k + 2] = p.z
+      }
     }
-    const index = []
-    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) { const a = j * cols + i; index.push(a, a + cols, a + 1, a + 1, a + cols, a + cols + 1) }
+    await yieldToBrowser()
+    const indices = new Uint32Array((rows - 1) * (cols - 1) * 6)
+    let cursor = 0
+    for (let j = 0; j < rows - 1; j++) for (let i = 0; i < cols - 1; i++) {
+      const a = j * cols + i
+      indices[cursor++] = a
+      indices[cursor++] = a + cols
+      indices[cursor++] = a + 1
+      indices[cursor++] = a + 1
+      indices[cursor++] = a + cols
+      indices[cursor++] = a + cols + 1
+    }
     const g = new T.BufferGeometry()
-    g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setIndex(index); g.computeVertexNormals()
+    g.setAttribute('position', new T.BufferAttribute(pos, 3)); g.setIndex(new T.BufferAttribute(indices, 1)); g.computeVertexNormals()
     const mesh = new T.Mesh(g, materials.distant); mesh.receiveShadow = true; mesh.layers.enable(REFLECT); group.add(mesh)
   }
   function distantHeight(x, z) {
@@ -603,21 +617,45 @@ export async function makeGeoWorld(scene, physics, region) {
   }
   async function loadChunk(c) {
     c.state = 'loading'; inflight++
+    const request = c.request = new AbortController()
+    const timeout = setTimeout(() => request.abort(), 20_000)
     try {
-      const data = await (await fetch(root + c.file)).json()
-      if (c.state !== 'loading') return
-      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees , barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [], sidewalks: data.sidewalks || [], boats: data.boats || [], promenade: data.promenade || [], willows: data.willows || [], ghat: data.ghat || null })
-      const roads = roadMeshes(c)
-      c.meshes = [terrainMesh(c), ...roads, ...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c), ...treeMeshes(c), ...kit.buildChunk(c, heightAt)]
+      const response = await fetch(root + c.file, { signal: request.signal })
+      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      const data = await response.json()
+      clearTimeout(timeout)
+      if (c.request !== request) return
+      Object.assign(c, { n: data.n, heights: decode(data.heights, Float32Array), mask: decode(data.mask, Uint8Array), roads: data.roads, buildings: data.buildings, trees: data.trees, barriers: data.barriers || [], poles: data.poles || [], wires: data.wires || [], sidewalks: data.sidewalks || [], boats: data.boats || [], promenade: data.promenade || [], willows: data.willows || [], ghat: data.ghat || null })
+      c.meshes = []
+      const stages = [
+        () => [terrainMesh(c), ...roadMeshes(c)],
+        () => [...buildingMesh(c), ...barrierMeshes(c), ...poleMeshes(c)],
+        () => treeMeshes(c),
+        () => kit.buildChunk(c, heightAt),
+      ]
+      for (const build of stages) {
+        await yieldToBrowser()
+        if (c.request !== request) return
+        c.meshes.push(...build())
+      }
       const reflected = new Set([materials.terrain, materials.facade, materials.roof, needles, leaves, materials.bark])
       for (const m of c.meshes) { if (reflected.has(m.material) || m.userData.reflect) m.layers.enable(REFLECT); group.add(m) }
       c.state = 'ready'
     } catch (error) {
-      console.warn('Chunk failed to load', c.file, error.message)
-      c.state = 'idle'
-    } finally { inflight-- }
+      if (c.request === request) {
+        console.warn('Chunk failed to load', c.file, error.message)
+        unload(c)
+        c.retryAt = performance.now() + 3000
+      }
+    } finally {
+      clearTimeout(timeout)
+      if (c.request === request) c.request = null
+      inflight--
+    }
   }
   function unload(c) {
+    c.request?.abort()
+    c.request = null
     removeColliders(c)
     for (const m of c.meshes || []) {
       group.remove(m)
@@ -630,16 +668,19 @@ export async function makeGeoWorld(scene, physics, region) {
 
   /** Load the chunks around a point and wait for them (used before spawning). */
   async function prepare(x, z) {
-    const near = [...chunks.values()].filter(c => Math.hypot(c.x0 + size / 2 - x, c.z0 + size / 2 - z) < LOAD)
+    const near = [...chunks.values()].filter(c => Math.hypot(c.x0 + size / 2 - x, c.z0 + size / 2 - z) < COLLIDE)
     await Promise.all(near.map(c => c.state === 'idle' ? load(c) : c.state === 'loading' ? c.promise : null))
-    for (const c of near) if (Math.hypot(c.x0 + size / 2 - x, c.z0 + size / 2 - z) < COLLIDE) addColliders(c)
+    for (const c of near) {
+      await yieldToBrowser()
+      if (c.state === 'ready') addColliders(c)
+    }
   }
   const s = manifest.spawn
   await prepare(s.x, s.z)
 
   // heading (optional, radians): recover facing the way the car was going, not whichever
   // way the OSM way happens to be drawn.
-  function nearestRoad(p, heading) {
+  function nearestRoad(p, heading, accepts = () => true) {
     const candidates = []
     for (const c of chunks.values()) {
       if (!c.colliders) continue
@@ -658,7 +699,7 @@ export async function makeGeoWorld(scene, physics, region) {
     }
     candidates.sort((a,b) => a.d-b.d)
     for (const {x,z,yaw: roadYaw} of candidates) {
-      if (inLake(x,z)) continue
+      if (!accepts(x, z) || inLake(x,z)) continue
       const turn = Number.isFinite(heading) ? Math.atan2(Math.sin(heading - roadYaw), Math.cos(heading - roadYaw)) : 0
       const yaw = Math.abs(turn) > Math.PI / 2 ? roadYaw + Math.PI : roadYaw
       const at = { position: { x, y: heightAt(x,z)+0.65, z }, yaw }
@@ -675,7 +716,8 @@ export async function makeGeoWorld(scene, physics, region) {
 
   return {
     manifest,
-    route: [],
+    // Race circuit on real streets (built by the pipeline), if the region has one.
+    route: manifest.circuit?.route ?? [],
     roads: manifest.mapRoads,
     lakes: manifest.lakes,
     spawn: { position: { x: s.x, y: s.y, z: s.z }, yaw: s.yaw },
@@ -703,6 +745,12 @@ export async function makeGeoWorld(scene, physics, region) {
       if (!mirror) return
       mirror.reflection.reflector.getVirtualCamera(camera).layers.set(REFLECT)
     },
+    simplifyWaterForMirror() {
+      if (!mirror?.mesh || mirror.mesh.material === materials.water) return
+      const material = mirror.mesh.material
+      mirror.mesh.material = materials.water
+      return () => { mirror.mesh.material = material }
+    },
     setQuality(preset) {
       if (!mirror?.mesh) return
       const scale = { High: 0.35, Ultra: 0.5 }[preset]
@@ -718,7 +766,7 @@ export async function makeGeoWorld(scene, physics, region) {
       activeChunks = 0
       for (const c of chunks.values()) {
         const d = Math.hypot(c.x0 + size / 2 - pos.x, c.z0 + size / 2 - pos.z)
-        if (c.state === 'idle' && d < LOAD && inflight < 2) load(c)
+        if (c.state === 'idle' && d < LOAD && inflight < 2 && (c.retryAt ?? 0) <= performance.now()) load(c)
         else if (c.state !== 'idle' && d > UNLOAD) unload(c)
         if (c.state !== 'ready') continue
         activeChunks++

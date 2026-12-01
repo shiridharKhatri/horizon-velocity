@@ -1,7 +1,11 @@
-export const version = 1;
+export const version = 3;
 export const roomCode = /^[A-F0-9]{12}$/;
-export const maxPlayers = 8;
+// Human drivers per lobby; a race needs at least two. There are no AI drivers online.
+export const maxPlayers = 5;
+export const minPlayers = 2;
 export const snapshotInterval = 50;
+// Start countdown: public lobbies give late joiners a moment; private hosts start on purpose.
+export const countdownMs = (isPublic) => (isPublic ? 5000 : 3000);
 
 const bounded = (value, bound) => Number.isFinite(value) && Math.abs(value) <= bound;
 const vector = (value, length, bound) =>

@@ -5,7 +5,7 @@ export const regions = Object.freeze([
     id: 'alpine',
     name: 'Alpine Frontier',
     kind: 'procedural',
-    detail: 'Fictional mountain circuit · races available'
+    detail: 'Fictional mountain circuit · open roads'
   },
   {
     id: 'pokhara',
@@ -23,6 +23,10 @@ export const regions = Object.freeze([
       name: 'Copernicus DEM GLO-30, tile N28 E083'
     },
     osm: 'data/raw/pokhara-osm.json',
+    // Race circuit on real streets (waypoints in local metres): from Lakeside Road's junction
+    // with Baidam Road east along the Baidam / Lakeside Marg dual road, south through the
+    // eastern streets, west along the southern streets and back north up Lakeside Road.
+    circuit: { name: 'Lakeside Circuit', via: [[565, -60], [1000, 125], [1100, 265], [1035, 390], [875, 405], [735, 580], [535, 575], [500, 300]] },
     // Buildings OSM lacks, traced from satellite imagery (Microsoft Global ML Building
     // Footprints, ODbL; quadkey 123130331 from dataset-links.csv). See docs/GEODATA.md.
     extraBuildings: { file: 'data/raw/msbuildings/123130331.geojsonl.gz', minConfidence: 0.8 },

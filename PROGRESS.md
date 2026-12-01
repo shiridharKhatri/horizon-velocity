@@ -2,6 +2,155 @@
 
 Spec: [docs/PROJECT_SPEC.md](docs/PROJECT_SPEC.md). Knowledge graph: `graphify-out/` (query with `graphify query "<q>" --budget 600`).
 
+## Global multiplayer — Milestone 4: Lakeside Circuit, race dressing, 3D minimap — 2026-11-29
+
+- **Lakeside Circuit, Pokhara:** a 2.22 km race loop on real streets. It runs from the Lakeside Road / Baidam Road junction east along the Baidam / Lakeside Marg dual road, south through the eastern streets, west along the southern streets and back north up Lakeside Road past the shops.
+  - **How it's built:** `npm run build:region` finds it with shortest paths over the OSM road graph (car roads ≥ 4.5 m wide) between 8 waypoints (`regions.js` `circuit.via`). Each leg avoids streets already used, so it's a true loop. It's rounded lightly at junctions, resampled every 4 m, given heights from the shaped terrain, and stored as `manifest.circuit`.
+  - **Who reads it:** both the game (`geoworld` `route`) and the server.
+  - **Config:** `circuits.pokhara` has 3 laps and 14 gates. Pickup rows are tighter (±1.6 m) for its ~5 m streets.
+  - Pokhara online sessions are now races; free-roam Pokhara is unchanged.
+- **Race dressing** (`raceDressing.js`, both circuits): a start/finish gantry (posts at the real road edges, a banner with a checker band and "HORIZON VELOCITY"), a chequered start line, and white grid boxes at the five slots. It shows only during races.
+- **Checkpoint flags** now stand just off the actual carriageway at each gate, found by probing the road surface, instead of a fixed 6.4 m (which would have put them inside houses on narrow streets).
+- **3D minimap:**
+  - the round map tilts back in perspective;
+  - Pokhara's map is heading-up (it turns around the car);
+  - during races it shows the circuit in amber, the next gate as a gold ring and other drivers as blue dots (Alpine's whole-circuit map gets the dots and gate too).
+- **Tests:**
+  - `tests/raceTrack.test.js` adds the Lakeside Circuit: closed, evenly sampled, 1.5–3.5 km, and every gate, box and grid slot within a mapped carriageway.
+  - `npm test` 54/54. Chromium: multiplayer, Pokhara and vehicle specs pass.
+  - `browser.spec.js` "drive, camera, map, pause…": its Resume click is sometimes intercepted, only late in a long combined run after the multiplayer tests (2 of the last 3 combined runs). The file passes 7/7 alone, twice. It's unexplained; Resume is not swapped or covered in isolation.
+- **Measured** (Chromium, 1080p, Medium): Alpine driving 59.9 FPS (p95 16.8 ms, 340 draws); Pokhara 60 FPS (406 draws, 3.7 M triangles).
+- **Screenshots checked:** Lakeside Circuit intro card, gantry and grid boxes at the start, the tilted minimap with the route, boxes sitting on a narrow street.
+- **Not done in this milestone:**
+  - alternative routes and shortcuts;
+  - new Alpine scenery (waterfront section, roadside detail);
+  - further photorealism (vegetation, paint, lighting);
+  - downloading new assets.
+  Each is real work for a later pass.
+
+## Global multiplayer — Milestone 3: arcade power-ups, race audio and presentation — 2026-11-29
+
+All power-ups are fictional mechanics, used in online races and synchronized by the server.
+- **Shared rules** (`src/gameplay/powerups.js`):
+  - 9 pickup boxes (three rows of three across the road, at 18%, 44% and 71% of the lap) and 3 boost pads (8% / 56% / 86%);
+  - hit tests along the car's path;
+  - item odds: nitro, shield or repair, or 1–3 coins. A driver already holding an item gets coins; drivers further back get nitro more often (+8% per place).
+- **Server:**
+  - **Pickups:** it alone decides who drove through a box, from the path between pose samples, so a box can never be collected twice. Boxes respawn after 6 s, and each driver holds one item.
+  - **Item use:** `use` is checked (you must hold the item) and broadcast as an `effect` to everyone.
+  - **Coins:** counted per driver in the standings and the results.
+  - **Power-ups switch:** `settings.powerUps`, which private hosts can turn off for a conventional race (no boxes, no pads).
+  - **Intro:** the race grid now shows at least 3 s before the 3-2-1.
+- **Game:**
+  - glowing amber glass boxes (hidden at once when touched, with server availability winning) and bright scrolling chevron pads on the road (`powerupVisuals.js`);
+  - **nitro:** a 2.6 s burst (+34% force, exhaust flames, camera effect); **pads:** a 1.3 s burst;
+  - **shield:** 6 s; crash damage is ignored and a bubble shows on your car and on other drivers' cars;
+  - **repair:** removes cosmetic damage at once;
+  - **item key:** X (rebindable as "Use race item"), or the gamepad's X/square button;
+  - **grid intro:** a slow orbit camera around your car with a title card (circuit, laps, drivers, power-ups) until 3 s before GO.
+- **Audio** (`src/engine/raceAudio.js`, all synthesized, no recordings):
+  - an original 128 BPM A-minor music loop for online races (kick, hats, clap, bass, arpeggio, pad);
+  - countdown beats and a GO chord, pickup chime, coin ding, nitro/shield/repair sounds, pad whoosh, lap and final-lap chimes, finish fanfare;
+  - a new **Music volume** setting beside Effects volume.
+- **HUD:**
+  - an item slot (item, key hint, coins);
+  - "Lap N/M" and "Final lap" banners;
+  - coins in the results; coins from finished races add to the local profile (shown on the main menu).
+- **Tests:**
+  - `tests/powerups.test.js` (3): placement on the road, hit tests, item odds.
+  - `tests/matchmaking.test.js`: one box, one winner; item use broadcast once; nothing used without an item; power-ups off means no pickups.
+  - `tests/multiplayer.spec.js` (two browsers): intro card, boxes shown, pickup gives an item or coins, X uses it, and the effect is seen (shield bubble on the other driver's screen, or nitro flames).
+  - `npm test` 53/53; Chromium multiplayer, browser and vehicle specs 13/13.
+- **Not verified by ear:** audio can't be heard in headless tests. The music and sounds ran without errors, but listen in the browser.
+- **Fixed in passing:** pads and boxes sat at terrain height, below Alpine's raised road ribbon.
+
+## Global multiplayer — Milestone 2: synchronized human races — 2026-11-29
+
+- **Shared circuit:** the Alpine centreline (knots, elevation) lives in `src/config/circuits.js`. `world.js` and the Node server build the same route, so gates match exactly. Pokhara has no circuit yet (Milestone 4), so a Pokhara session stays free roam; the track vote labels each choice "race, 3 laps" or "free roam".
+- **Race rules** (`src/gameplay/raceTrack.js`, pure, shared):
+  - **Gates:** 12 lines across the road (half-width 8 m); the last is the start/finish line.
+  - **Counting:** a gate counts only when the path between two position samples crosses its line forwards, within the road. This works at any speed or sample rate and can't be triggered from the side or backwards. Gates must be passed in order.
+  - **Resets and teleports:** a reset (new cut) or a jump faster than 140 m/s is never counted.
+  - **Grid:** two staggered columns behind the line.
+  - **Order:** finishers by time, then laps and gates done, then distance to the next gate.
+- **Server referees** (`server/multiplayer.js`):
+  - **Phases:** a session on a circuit runs grid → running → results. GO comes 3 s after every client reports `loaded` (or after 25 s).
+  - **Progress:** advanced from received poses using the server's clock. Finish times are interpolated to the crossing moment.
+  - **Updates:** live standings 4 times a second, plus immediate lap and finish updates and a private `gate` ack.
+  - **End and after:** the race ends when all connected drivers finish, or 30 s after the first finisher; the rest are DNF. A rematch starts when every connected driver votes for it (same track, new grid). Back to lobby is open to anyone in public lobbies and to the host in private ones. Reconnecting drivers get the race state immediately.
+  - `MULTIPLAYER_RACE_LAPS` overrides the lap count (tests use 1).
+- **Client:**
+  - the car is held on its grid slot until GO;
+  - gates are mirrored locally for instant feedback, and the server's count wins when they differ;
+  - the next gate is marked by `checkpointMarkers.js`, a pair of slim roadside flag posts (no big rings);
+  - R resets to the last gate passed, facing the route.
+  - `src/online/RaceHud.jsx`:
+    - a synchronized 3-2-1-GO;
+    - a top bar with position, lap, race clock and gate, and live standings (with disconnects marked);
+    - a finish banner and a "race ends in N s" warning;
+    - a results panel with positions, times, best laps, Rematch (votes), Back to lobby and Leave.
+  - Results free the cursor without pausing the session.
+- **Tests:**
+  - `tests/raceTrack.test.js` (5): ordered gates, speed and sample-rate independence, width limit, no backwards crossing, resets/teleports/shortcuts rejected, ordering, grid.
+  - `tests/matchmaking.test.js` adds a full race against the real server with raw clients: GO after `loaded`, laps from pose packets, faster driver wins with a plausible time, then rematch.
+  - `tests/multiplayer.spec.js` adds a two-browser race: grid hold with the throttle down, countdown, GO, HUD and standings, roadside flags shown, both laps, finish banner and grace countdown, results, rematch back to the grid. The private-lobby test now waits for GO and reads disconnects from the standings.
+  - `npm test` 49/49; Chromium multiplayer 4/4; browser, Pokhara and vehicle specs 9/9. `browser.spec.js` "drive, camera, map…" timed out once in a long combined run, then passed twice alone.
+- **Note:** the race code and offline Time Trial screens had been removed from the working copy by another agent before this milestone. Racing is now online-only (human drivers). There's no offline solo race.
+
+## Global multiplayer — Milestone 1: matchmaking and 5-player human lobbies — 2026-11-29
+
+Spec: "HORIZON VELOCITY — GLOBAL MULTIPLAYER ARCADE RACING" (five milestones; this is the first).
+
+- **No AI drivers anywhere.** Normal racing was already AI-free (the rivals module is gone; the circuit is solo practice). Online lobbies never fill empty slots.
+- **Server (`server/multiplayer.js`, `ws`):**
+  - **Quick Race:** matchmaking puts a player in the fullest open public lobby, or creates one when all are full or racing. Any number of lobbies can run at once.
+  - **Lobby size:** at most 5 per lobby (`maxPlayers`), at least 2 to start (`minPlayers` in `src/online/protocol.js`). Protocol version is now 2.
+  - **Public lobbies:**
+    - start themselves with a 5 s countdown once every connected driver is ready; it cancels if anyone un-readies or leaves;
+    - the track is the most-voted one, ties broken at random;
+    - a race left with fewer than 2 drivers returns to the lobby;
+    - there's no host: a driver is removed after reports from at least half of the other drivers (minimum 2). Only an anonymous count is logged.
+  - **Private lobbies:** keep invite codes and links, host settings and host removal. The host's start runs a 3 s countdown.
+  - **Names and data:** a blank display name gets a temporary "Driver ####". No personal data is collected; sessions are random ids and tokens. There's no chat.
+  - **Monitoring:** `/status` returns aggregate counts only (lobbies, players).
+- **Client (`src/online/OnlineMenu.jsx`, `client.js`):**
+  - Quick Race, Create private lobby, and Join friend (code or `/join/<code>` link);
+  - driver list with vehicle, vote and ready state, plus Report (public) or Remove (private host);
+  - vehicle choice, track vote with live counts, Ready, countdown, Copy invitation link, Leave lobby.
+- **Fixed in passing:** the garage car-arrival effect no longer plays when a race starts.
+- **Tests:**
+  - `tests/matchmaking.test.js` (5, real server and raw WebSocket clients): 6 drivers become a full lobby of 5 and a new lobby of 1, with temporary names; vote, countdown, cancel, start, racing lobbies excluded from matchmaking, reopening at 1 driver; reports; private lobby capped at 5, host-only start, countdown.
+  - `tests/multiplayer.spec.js` adds a Quick Race test with 3 independent browser contexts: same lobby without codes, vote, vehicle change, ready, countdown, all three driving on the voted map and seeing the 2 others. The 2 existing private-lobby tests are updated.
+  - `npm test` 43/43; Chromium multiplayer and browser specs 10/10.
+- **Not yet:** synchronized races (gates, standings, results, rematch) are Milestone 2; deployment and real internet verification are Milestone 5. Clients still connect to `ws://127.0.0.1:4190` unless `VITE_MULTIPLAYER_URL` is set.
+- **Note:** a server started earlier from the Codex app may still be running on port 4190 with the old protocol (version 1). Restart it (`npm run multiplayer`) or the game will report "Game versions differ".
+
+## Cockpit mirrors — 2026-11-29
+
+- Corrected upside-down generated mirror reflections and fitted rounded glass to the mirror housings. The center and side mirrors sample different parts of a single live rear-facing view.
+- Enabled reduced-resolution live mirrors on Low. The mirror pass excludes the player's car, avoids a nested lake reflection and releases its render target on teardown.
+- Moved the boost display beside the tachometer and reduced the minimap footprint in cockpit view so they cover less of the side mirrors.
+
+## Free Roam replaces solo timed runs — 2026-11-29
+
+- Removed the Time Trial menu and its Vista and circuit practice launches. Free Roam is the solo driving entry point for Alpine Frontier and Pokhara.
+- Arcade boost, vehicle recovery and the world map remain available in solo Free Roam. Removed the timer, countdown and checkpoint rendering from the live driving loop.
+- Kept saved personal records and the race rules for future racing work.
+
+## Vista time trial presentation and solo boost — 2026-11-29
+
+- Replaced the floating ring with terrain-aligned roadside flags. The race HUD shows distance to the next checkpoint. The existing ordered checkpoint detection drives both cues.
+- Holding Shift while accelerating activates fictional nitrous in Casual and Sport solo sessions. Each vehicle has its own boost duration and power. Charge refills after releasing the control. Simulation and online Free Roam disable arcade boost.
+- Added a boost meter, turbo pressure display, synthesized spool and release sounds, short exhaust jets and a small camera response. Controls can disable boost. Preferences set visual intensity and reduced camera motion suppresses the additional motion effects. Boosted times use separate personal records.
+- No new assets or dependencies. Regression tests cover boost charge, recharge, forward acceleration, Simulation behavior and the Time Trial HUD. All 38 unit tests, the production build and three targeted Chromium tests passed.
+
+## Loading responsiveness — 2026-11-29
+
+- Vehicle selection keeps the current model visible, abandons superseded requests and installs the latest selection. The garage and online lobby report active model loading.
+- BMW, Aston Martin and Bugatti GLBs were repacked from 91.0 MiB to 40.3 MiB total. The car manifest records the original licenses and new hashes. The artist node and material mappings remain in use.
+- Alpine and Pokhara yield between expensive geometry stages. Pokhara waits for the chunks around the spawn, streams the outer area afterward and backs off on failed requests. Adaptive resolution reacts sooner when frame intervals grow.
+- All 34 unit tests and the production build passed. Six targeted Chromium tests and both WebKit selection tests passed. The garage regression held a BMW request open, verified that returning to the Ferrari cleared the loading state, and loaded the real models with four suspension pivots each. The map regression switched regions and verified a single active canvas.
+
 ## Multiplayer overhaul · Milestone 1 — 2026-11-29
 
 - **Completed.** Added invite-only Free Roam on Alpine Frontier and Pokhara with random room codes, aliases, vehicle selection, ready checks, host settings, player removal, reconnect and host migration. The lobby uses the existing live 3D vehicle showcase. Hosts can reopen the lobby for everyone. Solo Free Roam, the Vista time trial and three-lap circuit practice remain available. Removed AI vehicles and rival difficulty from the game.

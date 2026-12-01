@@ -4,6 +4,7 @@ import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { handling } from '../config/handling.js';
 import { cars } from '../config/cars.js';
+import { mapMirrorUV } from './rearView.js';
 
 const axleHeight = -0.2224;
 const wheelSlots = ['wheel_fl', 'wheel_fr', 'wheel_rl', 'wheel_rr'];
@@ -125,54 +126,96 @@ function collect(root, geometries, materials, textures) {
 // One download and parse per model URL. Instances clone the scene graph and share
 // geometry, textures and stock materials; the last release disposes them.
 const shared = new Map();
-async function acquire(url, onProgress) {
+async function acquire(url, onProgress, signal) {
+  signal?.throwIfAborted();
   let entry = shared.get(url);
   if (!entry) {
+    const manager = new T.LoadingManager();
     const decoder = new DRACOLoader().setDecoderPath('/draco/').setWorkerLimit(1);
-    const loader = new GLTFLoader().setDRACOLoader(decoder).setMeshoptDecoder(MeshoptDecoder);
-    entry = { users: 0, geometries: new Set(), materials: new Set(), textures: new Set() };
-    entry.scene = loader.loadAsync(url, onProgress).then(gltf => {
-      collect(gltf.scene, entry.geometries, entry.materials, entry.textures);
-      return gltf.scene;
-    }).finally(() => decoder.dispose());
-    entry.scene.catch(() => shared.delete(url));
-    shared.set(url, entry);
-  }
-  entry.users++;
-  try {
-    const model = (await entry.scene).clone(true);
-    let released = false;
-    return { model, release() {
-      if (released) return;
-      released = true;
-      if (--entry.users > 0) return;
-      shared.delete(url);
+    const loader = new GLTFLoader(manager).setDRACOLoader(decoder).setMeshoptDecoder(MeshoptDecoder);
+    const discard = () => {
       for (const geo of entry.geometries) geo.dispose();
       for (const mat of entry.materials) mat.dispose();
       for (const tex of entry.textures) { tex.source?.data?.close?.(); tex.dispose(); }
-    } };
+    };
+    entry = { users: 0, manager, discard, geometries: new Set(), materials: new Set(), textures: new Set() };
+    entry.scene = loader.loadAsync(url, onProgress).then(gltf => {
+      collect(gltf.scene, entry.geometries, entry.materials, entry.textures);
+      entry.ready = true;
+      if (entry.users === 0) discard();
+      return gltf.scene;
+    }).finally(() => decoder.dispose());
+    entry.scene.catch(() => { if (shared.get(url) === entry) shared.delete(url); });
+    shared.set(url, entry);
+  }
+  entry.users++;
+  let released = false;
+  function release() {
+    if (released) return;
+    released = true;
+    if (--entry.users > 0) return;
+    if (shared.get(url) === entry) shared.delete(url);
+    if (entry.ready) entry.discard();
+    else entry.manager.abort();
+  }
+  let onAbort;
+  try {
+    const asset = signal ? await Promise.race([
+      entry.scene,
+      new Promise((_, reject) => {
+        onAbort = () => reject(signal.reason);
+        signal.addEventListener('abort', onAbort, { once: true });
+      }),
+    ]) : await entry.scene;
+    signal?.throwIfAborted();
+    return { model: asset.clone(true), release };
   } catch (error) {
-    entry.users--;
+    release();
     throw error;
+  } finally {
+    if (onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
 
-export async function makeCar(config = cars[0], onProgress) {
+// Models the garage may switch to stay parsed: a pinned reference keeps them in the cache, so
+// switching back and forth clones a ready scene instead of re-downloading and re-parsing.
+const pinned = new Map();
+export function preloadCar(config, warm) {
+  if (!config?.model) return Promise.resolve();
+  if (!pinned.has(config.model)) {
+    pinned.set(config.model, acquire(config.model).then(async ({ model }) => {
+      // Upload the textures to the GPU now, one per frame, so the first time this car is
+      // shown does not stall on a burst of texture uploads.
+      if (!warm) return;
+      const textures = new Set();
+      model.traverse(o => { for (const m of [o.material].flat()) if (m) for (const v of Object.values(m)) if (v?.isTexture) textures.add(v); });
+      for (const t of textures) { warm(t); await new Promise(r => requestAnimationFrame(r)); }
+    }, () => { pinned.delete(config.model); }));
+  }
+  return pinned.get(config.model);
+}
+
+const COLUMN = new T.Vector3(0, 0, 1); // the steering pivot's local axis
+const EYE_ABOVE_WHEEL = 0.27, EYE_BEHIND_WHEEL = 0.71; // fitted to the Ferrari and Bugatti cockpits
+
+export async function makeCar(config = cars[0], onProgress, signal) {
   const root = new T.Group();
   const preset = materials();
   const geometries = new Set(), owned = new Set(Object.values(preset)), textures = new Set();
   let model, fallback = false, asset = null;
   const spec = { ...handling, ...config.handling };
   try {
-    asset = await acquire(config.model, onProgress);
+    asset = await acquire(config.model, onProgress, signal);
     model = asset.model;
     model.traverse(o => { if (o.isMesh) o.castShadow = o.receiveShadow = true; });
     model.rotation.y = config.yaw ?? 0;
     const box = new T.Box3().setFromObject(model, true);
     const size = box.getSize(new T.Vector3());
     if (!(size.z > 0 && Number.isFinite(size.z))) throw new Error('Empty vehicle');
-    model.scale.multiplyScalar((config.length || 4.52)/size.z);
-    box.setFromObject(model, true);
+    const scale = (config.length || 4.52) / size.z;
+    model.scale.multiplyScalar(scale);
+    box.min.multiplyScalar(scale);
+    box.max.multiplyScalar(scale);
     const center = box.getCenter(new T.Vector3());
     model.position.set(-center.x, -0.5624 - box.min.y, -center.z);
     const assign = (name, material) => model.getObjectByName(name || '')?.traverse(o => {
@@ -208,6 +251,10 @@ export async function makeCar(config = cars[0], onProgress) {
     fallback = true;
     asset?.release();
     asset = null;
+    if (signal?.aborted) {
+      for (const mat of owned) mat.dispose();
+      throw error;
+    }
     console.warn('Vehicle asset unavailable. Using the procedural Horizon GT.', error);
     model = placeholder(preset);
     collect(model,geometries,owned,textures);
@@ -249,8 +296,6 @@ export async function makeCar(config = cars[0], onProgress) {
     pivot.position.set((index % 2 ? -1 : 1) * spec.track / 2, axleHeight, (index < 2 ? 1 : -1) * spec.wheelbase / 2);
     return { pivot, spin };
   });
-  const steeringWheel = config.steeringWheel && model.getObjectByName(config.steeringWheel);
-  const initialSteering = steeringWheel?.rotation.z || 0;
   const target = new T.Object3D();
   target.position.set(0,-1,22);
   const lamp = new T.SpotLight(0xffefcf, 34, 64, 0.50, 0.52, 1);
@@ -418,6 +463,241 @@ export async function makeCar(config = cars[0], onProgress) {
     picked.forEach((list, k) => { if (list.length) mirrors[k].members.push({ mesh, indices: list, toRoot }) });
   }
   for (const m of mirrors) if (m.count) m.centre.multiplyScalar(1 / m.count);
+
+  // Steering wheel: the artist's pieces are gathered under a pivot at the wheel's own centre,
+  // turned to its column axis, so steering spins it in its plane. (The model node's origin is
+  // elsewhere, so rotating that node swung the whole wheel sideways.) The axis is the
+  // direction of least spread of the wheel's vertices: the normal of the rim's disc.
+  const steer = (() => {
+    if (fallback) return null;
+    const pattern = config.steeringParts ? new RegExp(config.steeringParts) : null;
+    const parts = [];
+    model.traverse(o => { if (o.isMesh && pattern?.test(o.name || o.parent?.name || '')) parts.push(o); });
+    if (!pattern) return null;
+    model.traverse(o => { if (!o.isMesh && pattern.test(o.name || '')) o.traverse(c => { if (c.isMesh && !parts.includes(c)) parts.push(c); }); });
+    if (!parts.length) return null;
+    const pts = [];
+    for (const mesh of parts) {
+      const pos = mesh.geometry.attributes.position, toRoot = new T.Matrix4().multiplyMatrices(inverseRoot, mesh.matrixWorld);
+      const every = Math.max(1, Math.floor(pos.count / 1500));
+      for (let i = 0; i < pos.count; i += every) pts.push(new T.Vector3().fromBufferAttribute(pos, i).applyMatrix4(toRoot));
+    }
+    const centre = pts.reduce((a, v) => a.add(v), new T.Vector3()).multiplyScalar(1 / pts.length);
+    // Covariance, then the eigenvector of the smallest eigenvalue by Jacobi rotations.
+    const c = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    for (const v of pts) { const d = [v.x - centre.x, v.y - centre.y, v.z - centre.z]; for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) c[a][b] += d[a] * d[b]; }
+    const vec = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+    for (let sweep = 0; sweep < 12; sweep++) for (const [p, q] of [[0, 1], [0, 2], [1, 2]]) {
+      if (Math.abs(c[p][q]) < 1e-12) continue;
+      const th = 0.5 * Math.atan2(2 * c[p][q], c[q][q] - c[p][p]), cs = Math.cos(th), sn = Math.sin(th);
+      for (let k = 0; k < 3; k++) { const a = c[k][p], b = c[k][q]; c[k][p] = cs * a - sn * b; c[k][q] = sn * a + cs * b; }
+      for (let k = 0; k < 3; k++) { const a = c[p][k], b = c[q][k]; c[p][k] = cs * a - sn * b; c[q][k] = sn * a + cs * b; }
+      for (let k = 0; k < 3; k++) { const a = vec[k][p], b = vec[k][q]; vec[k][p] = cs * a - sn * b; vec[k][q] = sn * a + cs * b; }
+    }
+    const least = [0, 1, 2].reduce((m, k) => (c[k][k] < c[m][m] ? k : m), 0);
+    const axis = new T.Vector3(vec[0][least], vec[1][least], vec[2][least]).normalize();
+    if (axis.z > 0) axis.negate(); // point at the driver (the car faces +z)
+    const pivot = new T.Group();
+    pivot.position.copy(centre);
+    pivot.quaternion.setFromUnitVectors(new T.Vector3(0, 0, 1), axis);
+    root.add(pivot);
+    pivot.updateMatrixWorld(true);
+    for (const mesh of parts) pivot.attach(mesh);
+    return { pivot, rest: pivot.quaternion.clone(), axis, centre, turn: new T.Quaternion() };
+  })();
+  // Driver's eye for the cockpit camera: behind and above the steering wheel's centre (the
+  // seat sits behind the wheel in every car), unless the car config gives one.
+  const cockpitEye = config.cockpitEye || (steer ? [steer.centre.x, steer.centre.y + EYE_ABOVE_WHEEL, steer.centre.z - EYE_BEHIND_WHEEL] : null);
+
+  // Rear-view mirrors. A low-resolution view behind the car (rendered by the game in the
+  // cockpit view) is shown on the model's own mirror glass where it has some
+  // (config.mirrorGlass, a material-name pattern), otherwise on glass panels fitted to the
+  // rear face of each door-mirror housing found above, plus an interior mirror.
+  const mirrorBlank = new T.MeshStandardMaterial({ color: 0x1a1f24, roughness: 0.08, metalness: 0.9 });
+  const mirrorView = new T.MeshBasicMaterial({ color: 0xffffff, fog: false });
+  const mirrorSurfaces = [];
+  const glassPattern = config.mirrorGlass ? new RegExp(config.mirrorGlass) : null;
+  if (!fallback && glassPattern) {
+    model.traverse(o => {
+      if (!o.isMesh) return;
+      const material = [o.material].flat().find(m => glassPattern.test(m?.name || ''));
+      if (!material) return;
+      const geometry = o.geometry.clone();
+      const positions = geometry.attributes.position;
+      const toRoot = new T.Matrix4().multiplyMatrices(inverseRoot, o.matrixWorld);
+      const bounds = new T.Box2(), point = new T.Vector3(), xy = new T.Vector2();
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(toRoot);
+        bounds.expandByPoint(xy.set(point.x, point.y));
+      }
+      const size = bounds.getSize(new T.Vector2());
+      const slot = material.name.endsWith('Left') ? 'left' : material.name.endsWith('Right') ? 'right' : 'center';
+      const uv = new T.BufferAttribute(new Float32Array(positions.count * 2), 2);
+      for (let i = 0; i < positions.count; i++) {
+        point.fromBufferAttribute(positions, i).applyMatrix4(toRoot);
+        mapMirrorUV(uv, i, (point.x - bounds.min.x) / size.x, (bounds.max.y - point.y) / size.y, slot, size.x / size.y);
+      }
+      geometry.setAttribute('uv', uv);
+      o.geometry = geometry;
+      geometries.add(geometry);
+      mirrorSurfaces.push({ mesh: o, original: o.material });
+    });
+  }
+  if (!fallback && !mirrorSurfaces.length) {
+    // Each panel goes where the driver's eye actually sees that mirror: a ray from the
+    // cockpit eye toward it lands on the model's own mirror (or housing), and the panel sits
+    // just in front of that surface, facing the eye. Glass is ignored (the windscreen).
+    const eye = new T.Vector3(...(cockpitEye || [0.32, 0.47, -0.18]))
+    const solids = []
+    model.traverse(o => { if (o.isMesh && ![o.material].flat().some(m => m?.transparent || (m?.opacity ?? 1) < 1 || /glass/i.test(m?.name || ''))) solids.push(o) })
+    const ray = new T.Raycaster(), dir = new T.Vector3()
+    const sight = target => {
+      dir.subVectors(target, eye); const length = dir.length(); dir.normalize()
+      ray.set(eye, dir); ray.far = length + 0.35
+      const hit = ray.intersectObjects(solids, false).find(h => h.distance > 0.25)
+      if (!hit) return null
+      // The surface's own normal (car-local), turned toward the driver.
+      const normal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).transformDirection(inverseRoot) : dir.clone().negate()
+      if (normal.dot(dir) > 0) normal.negate()
+      const point = root.worldToLocal(hit.point.clone())
+      return { at: point.clone().addScaledVector(normal, 0.006), point, normal, distance: hit.distance, hit }
+    }
+    // Fit a panel to the mirror the eye sees at `target`: the hit part's vertices within
+    // 0.18 m of the hit give the mirror's centre and size; the panel then sits just in front
+    // of the surface at that centre.
+    const fit = (target, fallbackSize) => {
+      const seen = sight(target)
+      if (!seen) return null
+      const mesh = seen.hit.object, pos = mesh.geometry.attributes.position
+      const toRoot = new T.Matrix4().multiplyMatrices(inverseRoot, mesh.matrixWorld), local = root.worldToLocal(seen.hit.point.clone())
+      const box = new T.Box3(), v = new T.Vector3(), around = local.clone()
+      // Two passes: the second is centred on the first estimate, so a hit near one edge of
+      // the mirror still finds all of it.
+      for (let pass = 0; pass < 3; pass++) {
+        box.makeEmpty()
+        for (let i = 0; i < pos.count; i++) { v.fromBufferAttribute(pos, i).applyMatrix4(toRoot); if (v.distanceTo(around) < 0.16) box.expandByPoint(v) }
+        if (box.isEmpty()) break
+        box.getCenter(around)
+      }
+      const size = box.isEmpty() ? new T.Vector3(...fallbackSize, 0) : box.getSize(new T.Vector3())
+      const centre = box.isEmpty() ? local : box.getCenter(new T.Vector3())
+      const front = sight(centre) || seen
+      // The glass outline: vertices of the hit part near the centre that lie on the
+      // mirror's face (close to its plane, normal toward the driver), traced as a convex
+      // hull in the panel's own plane. The view then fills the glass edge to edge, whatever
+      // its shape; a fixed rectangle left a grey margin of bare glass, and could not fill a
+      // teardrop door mirror at all.
+      const outline = box.isEmpty() ? null : glassOutline(mesh, toRoot, around, front)
+      if (outline) return { at: front.at, normal: front.normal, outline }
+      return { at: front.at, normal: front.normal, width: Math.min(0.34, Math.max(0.08, size.x * 0.96)), height: Math.min(0.16, Math.max(0.05, size.y * 0.92)) }
+    }
+    const panelAxes = (normal) => {
+      const sideAxis = new T.Vector3().crossVectors(upright, normal).normalize()
+      return [sideAxis, new T.Vector3().crossVectors(normal, sideAxis).normalize()]
+    }
+    function glassOutline(mesh, toRoot, around, front) {
+      const pos = mesh.geometry.attributes.position, nor = mesh.geometry.attributes.normal
+      const normalMatrix = new T.Matrix3().getNormalMatrix(toRoot)
+      const [sideAxis, upAxis] = panelAxes(front.normal)
+      const v = new T.Vector3(), n = new T.Vector3(), d = new T.Vector3(), points = []
+      for (let i = 0; i < pos.count; i++) {
+        v.fromBufferAttribute(pos, i).applyMatrix4(toRoot)
+        if (v.distanceTo(around) > 0.2) continue
+        d.subVectors(v, front.point)
+        if (Math.abs(d.dot(front.normal)) > 0.03) continue
+        if (nor) { n.fromBufferAttribute(nor, i).applyMatrix3(normalMatrix).normalize(); if (Math.abs(n.dot(front.normal)) < 0.75) continue }
+        points.push([d.dot(sideAxis), d.dot(upAxis)])
+      }
+      if (points.length < 6) return null
+      // Monotone-chain convex hull.
+      points.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+      const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+      const half = (list) => { const h = []; for (const q of list) { while (h.length >= 2 && cross(h[h.length - 2], h[h.length - 1], q) <= 0) h.pop(); h.push(q) } h.pop(); return h }
+      const hull = [...half(points), ...half([...points].reverse())]
+      if (hull.length < 4) return null
+      const xs = hull.map((q) => q[0]), ys = hull.map((q) => q[1])
+      const width = Math.max(...xs) - Math.min(...xs), height = Math.max(...ys) - Math.min(...ys)
+      // A misread (a whole housing, or a sliver) falls back to the measured rectangle.
+      if (width < 0.06 || height < 0.03 || width > 0.4 || height > 0.2) return null
+      return hull
+    }
+    const upright = new T.Vector3(0, 1, 0), side = new T.Vector3(), basis = new T.Matrix4()
+    const panel = (at, width, height, slot, normal, outline) => {
+      const shape = new T.Shape();
+      let cx = 0, cy = 0;
+      if (outline) {
+        // The traced glass outline (panel-plane coordinates around `at`).
+        const xs = outline.map((q) => q[0]), ys = outline.map((q) => q[1]);
+        width = Math.max(...xs) - Math.min(...xs); height = Math.max(...ys) - Math.min(...ys);
+        cx = (Math.max(...xs) + Math.min(...xs)) / 2; cy = (Math.max(...ys) + Math.min(...ys)) / 2;
+        outline.forEach(([px, py], i) => (i ? shape.lineTo(px, py) : shape.moveTo(px, py)));
+        shape.closePath();
+      } else {
+        const x = width * .5, y = height * .5, r = height * .28;
+        shape.moveTo(-x + r, -y);
+        shape.lineTo(x - r, -y);
+        shape.quadraticCurveTo(x, -y, x, -y + r);
+        shape.lineTo(x, y - r);
+        shape.quadraticCurveTo(x, y, x - r, y);
+        shape.lineTo(-x + r, y);
+        shape.quadraticCurveTo(-x, y, -x, y - r);
+        shape.lineTo(-x, -y + r);
+        shape.quadraticCurveTo(-x, -y, -x + r, -y);
+      }
+      const g = new T.ShapeGeometry(shape, 4);
+      const vertices = g.attributes.position, uv = g.attributes.uv;
+      for (let i = 0; i < uv.count; i++) {
+        mapMirrorUV(uv, i, .5 - (vertices.getX(i) - cx) / width, .5 - (vertices.getY(i) - cy) / height, slot, width / height);
+      }
+      const mesh = new T.Mesh(g, mirrorBlank)
+      mesh.position.copy(at)
+      root.add(mesh)
+      if (normal) {
+        // Lie flat on the mirror's surface, kept upright with the car.
+        const [sideAxis, up] = panelAxes(normal)
+        mesh.quaternion.setFromRotationMatrix(basis.makeBasis(sideAxis, up, normal))
+      } else mesh.lookAt(root.localToWorld(eye.clone())) // +z (the front face) toward the driver
+      mirrorSurfaces.push({ mesh, original: mirrorBlank, own: true })
+    }
+    for (const m of mirrors) {
+      if (!m.count) continue
+      const box = new T.Box3()
+      for (const { mesh, indices } of m.members) {
+        const pos = mesh.geometry.attributes.position, toRoot = new T.Matrix4().multiplyMatrices(inverseRoot, mesh.matrixWorld)
+        for (const i of indices) box.expandByPoint(pointWorld.fromBufferAttribute(pos, i).applyMatrix4(toRoot))
+      }
+      const centre = box.getCenter(new T.Vector3())
+      // Seen from the driver, the car's left (+x) is on the left.
+      const f = fit(centre, [0.16, 0.09])
+      if (f) panel(f.at, f.width, f.height, m.side > 0 ? 'left' : 'right', f.normal, f.outline)
+    }
+    for (const at of config.sideMirrors || []) {
+      const f = fit(new T.Vector3(...at), [0.16, 0.09])
+      if (f) panel(f.at, f.width, f.height, at[0] > 0 ? 'left' : 'right', f.normal, f.outline)
+    }
+    // Interior mirror: the first likely spot along the top of the windscreen the eye can see.
+    const spots = config.interiorMirror ? [new T.Vector3(...config.interiorMirror)]
+      : [[0, 0.64, 0.33], [0, 0.6, 0.2], [0, 0.56, 0.05], [0, 0.52, 0.45], [0, 0.55, -0.08]].map(v => new T.Vector3(...v))
+    let placed = false
+    if (config.interiorMirrorSize) {
+      // The traced glass outline when it can be read; otherwise the measured centre and size.
+      const traced = fit(spots[0], config.interiorMirrorSize)
+      if (traced?.outline && traced.at.distanceTo(eye) < 1.1) { panel(traced.at, 0, 0, 'center', traced.normal, traced.outline); placed = true }
+    }
+    if (config.interiorMirrorSize && !placed) {
+      // Measured centre and size: sit on the surface the eye sees there.
+      const seen = sight(spots[0])
+      const at = (seen?.at || spots[0]).clone()
+      at.y += config.interiorMirrorHeightOffset ?? 0
+      panel(at, ...config.interiorMirrorSize, 'center', seen?.normal)
+      placed = true
+    }
+    for (const spot of placed ? [] : spots) {
+      const f = fit(spot, [0.24, 0.065])
+      if (f && f.at.distanceTo(eye) < 1.1) { panel(f.at, f.width, f.height, 'center', f.normal, f.outline); placed = true; break }
+    }
+    if (!placed) panel(spots[0], 0.24, 0.065, 'center')
+  }
   const hinge = new T.Vector3(), rotated = new T.Vector3(), toMesh = new T.Matrix4();
   function foldMirror(m, angle) {
     const target = Math.min(1.2, m.folded + angle);
@@ -474,12 +754,23 @@ export async function makeCar(config = cars[0], onProgress) {
       preset.paint.roughness = finish === 'matte' ? 0.75 : 0.28;
       preset.paint.clearcoat = finish === 'matte' ? 0.08 : 1;
     },
-    lights(enabled) { lamp.visible = enabled; preset.front.emissiveIntensity = enabled ? 3.4 : 0.12; },
+    /** The body paint material (garage effects blend its colour and glow). */
+    paintMaterial() { return preset.paint },
+    setMirrorView(texture) {
+      if (mirrorView.map !== texture) { mirrorView.map = texture; mirrorView.needsUpdate = true; }
+      for (const m of mirrorSurfaces) m.mesh.material = texture ? mirrorView : m.original;
+    },
+    mirrorSurfaces: mirrorSurfaces.map(m => m.mesh),
+    cockpitEye,
+    steeringCentre: steer?.centre.toArray(),
+    /** Headlights; `beam: false` lights the lamps without a real light (no shader recompile). */
+    lights(enabled, beam = enabled) { lamp.visible = beam; preset.front.emissiveIntensity = enabled ? 3.4 : 0.12; },
     update(pose,braking,steering) {
       root.position.copy(pose.position);
       root.quaternion.copy(pose.quaternion);
       preset.rear.emissiveIntensity = braking ? 3.0 : 0.45;
-      if (steeringWheel) steeringWheel.rotation.z = initialSteering + (steering || 0)*1.4;
+      // About 125° each way at full lock; positive steering (left) turns it anticlockwise.
+      if (steer) steer.pivot.quaternion.copy(steer.rest).multiply(steer.turn.setFromAxisAngle(COLUMN, (steering || 0) * 2.2));
       for (let i = 0; i < mapped.length; i++) {
         const wheel = mapped[i], state = pose.wheels?.[i];
         if (!wheel || !state) continue;
@@ -489,6 +780,8 @@ export async function makeCar(config = cars[0], onProgress) {
       }
     },
     dispose() {
+      mirrorBlank.dispose(); mirrorView.dispose();
+      for (const m of mirrorSurfaces) if (m.own) m.mesh.geometry.dispose();
       root.removeFromParent();
       repair();
       asset?.release();

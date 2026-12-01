@@ -2,12 +2,12 @@ import * as T from 'three/webgpu'
 import { HDRLoader } from 'three/addons/loaders/HDRLoader.js'
 import RAPIER from '@dimforge/rapier3d-compat'
 import { pineGeometry, needleMaterial, terrainMaterial, barkMaterial } from './nature.js'
+import { yieldToBrowser } from './loading.js'
+import { alpine, circuitRoute } from '../config/circuits.js'
 
-const knots = [[0,0],[0,90],[36,180],[130,237],[165,318],[267,345],[344,252],[297,155],[357,53],[321,-55],[221,-91],[130,-155],[52,-149],[0,-68]]
-const elevation = (x,z) => 6*Math.sin(x/160)+4*Math.sin(z/110)
-const curve = new T.CatmullRomCurve3(knots.map(([x,z])=>new T.Vector3(x,elevation(x,z),z)),true)
-const length = curve.getLength()
-const route = curve.getSpacedPoints(450).map(p=>({x:p.x,y:elevation(p.x,p.z),z:p.z}))
+// The circuit's centreline is shared with the multiplayer server (src/config/circuits.js).
+const elevation = alpine.elevation
+const { curve, length, route } = circuitRoute(alpine, T)
 const section = (i, offset, lift=0) => {
   const p=route[i], next=route[(i+1)%(route.length-1)]
   const dx=next.x-p.x,dz=next.z-p.z,d=Math.hypot(dx,dz)
@@ -97,6 +97,7 @@ function strip(a,b,y,dashed=false){
 export async function makeWorld(scene, physics){
  const group=new T.Group(),colliders=[],textures=[],owned=new Set()
  scene.add(group)
+ const skyLoading=new HDRLoader().loadAsync('/assets/hdri/sky.hdr').catch(()=>null)
  const mesh=(geo,mat)=>{
   const m=new T.Mesh(geo,mat);m.receiveShadow=true;group.add(m);return m
  }
@@ -116,10 +117,11 @@ export async function makeWorld(scene, physics){
  }
  const grass=texture('textures/grass.jpg',true)
  const rock=texture('textures/rock.jpg',true)
- function terrain(size, subdivisions, background){
+ async function terrain(size, subdivisions, background){
   const g=new T.PlaneGeometry(size,size,subdivisions,subdivisions).rotateX(-Math.PI/2)
   const pos=g.attributes.position,uv=g.attributes.uv,colors=[],color=new T.Color()
   for(let i=0;i<pos.count;i++){
+   if(i && i%4096===0)await yieldToBrowser()
    const x=pos.getX(i)+150,z=pos.getZ(i)+100
    const h=background?distantHeight(x,z):land(x,z)
    pos.setXYZ(i,x,h,z);uv.setXY(i,x/(background?22:5),z/(background?22:5))
@@ -132,7 +134,10 @@ export async function makeWorld(scene, physics){
   mesh(g,terrainMaterial(grass,rock,background))
   solidMesh(g,'terrain')
  }
- terrain(1160,192,false);terrain(2600,320,true)
+ await terrain(1160,192,false)
+ await yieldToBrowser()
+ await terrain(2600,320,true)
+ await yieldToBrowser()
  const asphalt=new T.MeshStandardMaterial({map:texture('textures/asphalt-diffuse.jpg',true),normalMap:texture('textures/asphalt-nor_gl.jpg'),roughnessMap:texture('textures/asphalt-rough.jpg'),normalScale:new T.Vector2(.35,.35),color:0xc2c2c2})
  const gravel=new T.MeshStandardMaterial({map:rock,color:0xb8ae94,roughness:1})
  for (const shoulder of [strip(-7.1,-6,0),strip(6,7.1,0)]) {
@@ -194,6 +199,7 @@ export async function makeWorld(scene, physics){
  }
  const forest=new Map(), clusters=[]
  for(let i=0;i<1800;i++){
+  if(i && i%300===0)await yieldToBrowser()
   const x=rand()*1100-400,z=rand()*1000-380,d=roadDistance(x,z)
   if(d<12||Math.sin(x*.016+z*.023)>.8)continue
   const h=5+rand()*12,y=land(x,z,d),yaw=rand()*6.28
@@ -222,6 +228,7 @@ export async function makeWorld(scene, physics){
  // Broken rock outcrops and verge plants mark cut slopes and road edges.
  const boulders=[],verge=[]
  for(let i=0;i<1100;i++){
+  if(i && i%300===0)await yieldToBrowser()
   const j=Math.floor(rand()*(route.length-1)),side=rand()<.5?-1:1
   const [x,,z]=section(j,side*(7.35+rand()**2*21))
   const h=land(x,z),size=.16+rand()**4*1.65
@@ -237,7 +244,7 @@ export async function makeWorld(scene, physics){
  const stoneGeo=new T.IcosahedronGeometry(1,0)
  instances(stoneGeo,new T.MeshStandardMaterial({map:rock,color:0xaca995,roughness:1,flatShading:true}),boulders)
  instances(foliage,needleMaterial(needles.map,needles.alphaMap,0x9aa070,0),verge)
- const sky=await new HDRLoader().loadAsync('/assets/hdri/sky.hdr').catch(()=>null)
+ const sky=await skyLoading
  if(sky){sky.mapping=T.EquirectangularReflectionMapping;scene.environment=sky;scene.background=sky;scene.backgroundIntensity=.85;scene.environmentIntensity=.9;textures.push(sky)}
  else scene.background=new T.Color(0xb2c5cf)
  scene.fog=new T.FogExp2(0xb8c3c3,.0013)

@@ -64,6 +64,32 @@ Raw downloads are kept in `data/raw/`, which is git-ignored:
    - `chunks/<cx>_<cz>.json`: 6 × 6 chunks of 500 m, each with heights, a surface mask, road runs, buildings and trees
    - `distant.bin`: the whole 1° DEM tile at about 330 m resolution, for the horizon
 
+### Road heights (2026-11-30)
+
+Road surfaces are levelled in stages, so roads stay smooth where they meet or run close together:
+
+1. **Own profile.** Each road's DEM profile is smoothed over about ±40 m.
+2. **Shared surface.** Every road point becomes a Gaussian mean (sigma 5 m) of the road points within 14 m, from any road, ignoring points more than 4 m above or below.
+   - This fixed Baidam Road, a dual carriageway whose two halves were 1 m apart in height.
+   - It also flattens hairpin bends.
+3. **Minor roads fit bigger roads.** A minor road whose carriageway lies within two grid cells of a bigger road's takes that road's height.
+4. **Graph fairing.** The road network is faired as one graph. Each OSM node holds a single height, smoothed toward its neighbours on the highest-class road through it.
+5. **Lanes and bridges.** Footways, paths and bridges are fitted to the roads they join.
+
+Fully levelled road cells are protected from later steps:
+- bank capping;
+- lake-shore lowering;
+- the lake carving: lake cells under a carriageway are made dry.
+
+Checked with a scan sampling the terrain every 0.5 m along every road. Bumps (deviation from an 8 m moving average) on primary, secondary and tertiary roads:
+
+| Bump size | Before | After |
+|---|---|---|
+| Over 10 cm | 110 | 29 |
+| Over 20 cm | 44 | 12 |
+
+The remaining bumps are on steep (25–40%) hill roads and tracks, where the 5 m grid cannot hold two close legs of a road at different heights.
+
 ## Runtime: `src/engine/geoworld.js`
 
 | Feature | Implementation |
@@ -148,6 +174,14 @@ Configured in `src/config/regions.js` (`section`); built by the pipeline and `sr
 | [LakeSide Street - panoramio.jpg](https://commons.wikimedia.org/wiki/File:LakeSide_Street_-_panoramio.jpg) | CC BY-SA 3.0 |
 | [View of Lakeside Pokhara.jpg](https://commons.wikimedia.org/wiki/File:View_of_Lakeside_Pokhara.jpg) | CC BY-SA 4.0 |
 | [Phewa Lake Pokhara 2023 (5).jpg](https://commons.wikimedia.org/wiki/File:Phewa_Lake_Pokhara_2023_(5).jpg) | CC BY-SA 4.0 |
+
+## Race circuit (`circuit`)
+
+`region.circuit = { name, via: [[x, z], ...] }` builds a closed race route on real streets:
+- shortest paths over the OSM road graph (car roads at least 4.5 m wide, no bridges) between consecutive waypoints, each leg strongly avoiding streets already used;
+- then two Chaikin passes at junctions, resampling every 4 m, and heights from the shaped terrain.
+
+It's written to `manifest.circuit` (`name`, `length`, `route`). Pokhara's Lakeside Circuit is 2.22 km through 8 waypoints. `CIRCUIT_DEBUG=1` logs each leg's length.
 
 ## Adding a region
 

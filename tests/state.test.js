@@ -43,3 +43,10 @@ it("places ordered gates around a full lap ending at start", () => {
   expect(crossed(route[0], gates[0])).toBe(false);
   expect(crossed(route[10], gates[0])).toBe(true);
 });
+it("starts weaker devices on Low and everything else on Medium", async () => {
+  const { devicePreset } = await import("../src/state.js");
+  expect(devicePreset({ userAgent: "Mozilla/5.0 (iPhone)", maxTouchPoints: 5, deviceMemory: 8, hardwareConcurrency: 8 })).toBe("Low");
+  expect(devicePreset({ userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0, deviceMemory: 4, hardwareConcurrency: 8 })).toBe("Low");
+  expect(devicePreset({ userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0, hardwareConcurrency: 4 })).toBe("Low");
+  expect(devicePreset({ userAgent: "Mozilla/5.0 (Macintosh)", maxTouchPoints: 0, deviceMemory: 8, hardwareConcurrency: 10 })).toBe("Medium");
+});

@@ -174,7 +174,7 @@ export class MotorSound {
     }
   }
 
-  update(rpm, volume, throttle = 0.35) {
+  update(rpm, volume, throttle = 0.35, nitrous = 0) {
     if (!this.oscillators) return
     const p = this.profile
     const time = this.ctx.currentTime
@@ -196,16 +196,19 @@ export class MotorSound {
 
     // Turbo boost & blow-off / exhaust overrun burble on throttle lift.
     const targetBoost = p.turbo > 0 ? Math.max(0, (throttle - 0.12) * Math.min(1, rpm / 4200)) : 0
-    this.boost += (targetBoost - this.boost) * 0.12
+    const pressure = Math.max(targetBoost, nitrous)
+    this.boost += (pressure - this.boost) * 0.12
     if (this.turboOsc) {
       this.turboOsc.frequency.setTargetAtTime(1400 + this.boost * (p.turboMaxHz - 1400), time, 0.08)
-      this.turboGain.gain.setTargetAtTime(volume * p.turbo * this.boost * 0.011, time, 0.06)
+      this.turboGain.gain.setTargetAtTime(volume * Math.max(p.turbo, nitrous * 0.85) * this.boost * 0.011, time, 0.06)
     }
-    if (volume > 0 && this.prevThrottle > 0.55 && throttle < 0.15 && rpm > 3600) {
+    if (volume > 0 && (this.prevNitrous ?? 0) > 0.4 && nitrous < 0.15) this.triggerBurst('bov', volume * 0.8)
+    else if (volume > 0 && this.prevThrottle > 0.55 && throttle < 0.15 && rpm > 3600) {
       if (p.blowOff && this.boost > 0.35) this.triggerBurst('bov', volume)
       else if (p.burble > 0.3) this.triggerBurst('pop', volume)
     }
     this.prevThrottle = throttle
+    this.prevNitrous = nitrous
 
     this.outside.gain.setTargetAtTime(volume * .23, time, .1)
     if (volume === 0) this.roadGain?.gain.setTargetAtTime(0, time, .05)

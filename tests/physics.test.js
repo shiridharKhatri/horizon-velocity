@@ -31,6 +31,17 @@ describe('road car', () => {
     expect(corner.wheels[0].rotation).toBeGreaterThan(10)
     expect(corner.gear).toBeGreaterThan(1)
   })
+  it('applies arcade boost to forward acceleration and ignores it in Simulation', async () => {
+    await track()
+    function run(mode, nitrous) {
+      sim.reset()
+      sim.setDrivingMode(mode)
+      advance(90)
+      return advance(160, { throttle: .75, nitrous }).speed
+    }
+    expect(run('Casual', .25)).toBeGreaterThan(run('Casual', 0) + 2)
+    expect(run('Simulation', .25)).toBeCloseTo(run('Simulation', 0), 2)
+  })
   it('brakes into reverse and resets velocity and both interpolation samples', async () => {
     await track()
     advance(60)

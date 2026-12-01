@@ -225,7 +225,8 @@ export async function createPhysics(options = {}) {
     rpm = Math.min(rpm, cfg.redline)
     const limiter = rpm >= cfg.redline - 50 ? 0 : 1
     const engine = engineTorque(cfg.torqueCurve, rpm) * pedal * limiter * (shiftTimer > 0 ? 0.08 : 1) * (1 - 0.35 * damage)
-    let driveForce = engine * ratio * cfg.finalDrive * cfg.drivelineEfficiency / cfg.wheelRadius
+    const boost = reverse || mode === drivingModes.Simulation ? 0 : clamp(input.nitrous || 0, 0, 0.35)
+    let driveForce = engine * (1 + boost) * ratio * cfg.finalDrive * cfg.drivelineEfficiency / cfg.wheelRadius
     if (reverse) driveForce = -Math.min(driveForce, 6000 * clamp(1 - speed / 12, 0, 1))
 
     // Aerodynamics: drag opposes motion, downforce adds tyre load at speed.

@@ -42,29 +42,6 @@ test('drive, camera, map, pause, reset and return to menu', async ({page}) => {
   await expect(button(page,'Free Roam')).toBeVisible()
   expect(errors).toEqual([])
 })
-test('solo circuit practice: countdown, lap HUD and reset on route', async ({page}) => {
-  const errors=[]
-  page.on('pageerror',e=>errors.push(e.message))
-  await page.goto('/')
-  await button(page,'Time Trial').click()
-  await button(page,/Start circuit practice/).click()
-  await expect(page.getByTestId('countdown')).toBeVisible({timeout:45000})
-  const hud=page.getByTestId('race-hud')
-  await expect(hud).toContainText('LAP 1/3')
-  await expect(hud).not.toContainText('P1')
-  await expect(page.getByTestId('countdown')).toBeHidden({timeout:6000})
-  const speed=page.getByTestId('speed')
-  await page.keyboard.down('w')
-  try {await expect.poll(async()=>Number(await speed.textContent())).toBeGreaterThan(30)}
-  finally {await page.keyboard.up('w')}
-  await page.keyboard.press('r')
-  await expect(speed).toHaveText('0')
-  await expect(hud).toContainText('LAP 1/3')
-  await page.keyboard.press('Escape')
-  await button(page,'Main menu').click()
-  await expect(button(page,'Free Roam')).toBeVisible()
-  expect(errors).toEqual([])
-})
 test('a missing GLB leaves a playable vehicle', async ({page}) => {
   await page.route('**/assets/cars/**/*.glb',route=>route.fulfill({status:404,body:''}))
   await launch(page)
@@ -100,4 +77,89 @@ test('measure frame intervals with Medium shadows at 1080p', async ({page},info)
   await page.keyboard.up('w')
   console.log('Driving profile',JSON.stringify(metrics))
   expect(metrics.samples).toBeGreaterThan(1)
+})
+
+test('garage can change selection during a stalled request and load each real model', async ({page}, info) => {
+  await page.goto('/')
+  // Hold the BMW download before the garage opens: the garage preloads every car in the
+  // background, so the first BMW request may come from that preload or from the selection.
+  const bmw = '**/cars/bmw-m3-g80/model.glb'
+  let release
+  const held = new Promise(resolve => { release = resolve })
+  await page.route(bmw, async route => {
+    await held
+    await route.continue().catch(() => {})
+  }, { times: 1 })
+  const requested = page.waitForRequest(bmw, { timeout: 15_000 })
+  await button(page, 'Garage').click()
+  // The garage dock steps through cars with Previous/Next arrows (a group named "Vehicle").
+  const names = { 'ferrari-458': 'Ferrari 458 Italia', 'bmw-m3-g80': 'BMW M3 G80', 'aston-martin-db10': 'Aston Martin DB10', 'bugatti-veyron': 'Bugatti Veyron 16.4' }
+  const vehicle = page.getByRole('group', { name: 'Vehicle' })
+  const picker = { selectOption: async id => {
+    for (let i = 0; i < 4 && (await vehicle.locator('.carName').textContent()) !== names[id]; i++) await vehicle.getByRole('button', { name: 'Next car' }).click()
+    await expect(vehicle.locator('.carName')).toHaveText(names[id])
+  } }
+  await picker.selectOption('bmw-m3-g80')
+  await requested
+  try {
+    await expect(page.getByRole('status')).toHaveText('Loading vehicle…')
+    await picker.selectOption('ferrari-458')
+    await expect(page.getByRole('status')).toHaveCount(0, { timeout: 5000 })
+    expect(await page.evaluate(() => window.__hv.car.name)).toBe('Ferrari 458 Italia')
+  } finally {
+    release()
+  }
+  for (const [id, name] of [
+    ['aston-martin-db10', 'Aston Martin DB10'],
+    ['bmw-m3-g80', 'BMW M3 G80'],
+    ['bugatti-veyron', 'Bugatti Veyron 16.4'],
+  ]) {
+    await picker.selectOption(id)
+    await expect.poll(() => page.evaluate(() => {
+      const { car } = window.__hv
+      let wheels = 0
+      car.root.traverse(node => { if (node.name.startsWith('suspension_wheel_')) wheels++ })
+      return [car.name, car.fallback, wheels]
+    })).toEqual([name, false, 4])
+    await page.screenshot({ path: info.outputPath(id + '.png') })
+  }
+})
+
+test('switches between Pokhara and Alpine with one active canvas', async ({page}) => {
+  await page.goto('/')
+  for (const name of ['Pokhara · Phewa Lake', 'Alpine Frontier']) {
+    await button(page, 'Free Roam').click()
+    await button(page, name).click()
+    await expect(page.getByTestId('speed')).toBeVisible({ timeout: 45_000 })
+    await expect(page.locator('.scene canvas')).toHaveCount(1)
+    expect(await page.evaluate(() => Boolean(window.__hv.world.toGeo))).toBe(name.startsWith('Pokhara'))
+    await page.keyboard.press('Escape')
+    await button(page, 'Main menu').press('Enter')
+    await expect(button(page, 'Free Roam')).toBeVisible()
+  }
+})
+
+test('Free Roam replaces Time Trial and keeps Shift boost', async ({page}) => {
+  await page.goto('/')
+  await expect(button(page, 'Free Roam')).toBeVisible()
+  await expect(button(page, 'Time Trial')).toHaveCount(0)
+  await button(page, 'Free Roam').click()
+  await expect(page.getByText(/Hold Shift while accelerating to boost/)).toBeVisible()
+  await button(page, 'Alpine Frontier').click()
+  const boost = page.getByTestId('boost-hud')
+  await expect(boost).toBeVisible()
+  await expect(page.getByTestId('race-hud')).toHaveCount(0)
+  await page.keyboard.down('w')
+  await page.keyboard.down('Shift')
+  try {
+    await expect(boost).toHaveAttribute('data-active', 'true')
+    await expect.poll(() => page.evaluate(() => window.__hv.scene.getObjectByName('Nitrous exhaust')?.visible)).toBe(true)
+    await expect.poll(() => boost.getByLabel('Nitrous charge').evaluate(meter => meter.value)).toBeLessThan(.9)
+  } finally {
+    await page.keyboard.up('Shift')
+    await page.keyboard.up('w')
+  }
+  await expect(boost).toHaveAttribute('data-active', 'false')
+  const remaining = await boost.getByLabel('Nitrous charge').evaluate(meter => meter.value)
+  await expect.poll(() => boost.getByLabel('Nitrous charge').evaluate(meter => meter.value), {timeout: 7000}).toBeGreaterThan(remaining + .03)
 })

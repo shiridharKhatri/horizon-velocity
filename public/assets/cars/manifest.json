@@ -1,42 +1,50 @@
-[{
-  "name": "Ferrari 458 Italia",
-  "author": "vicent091036",
-  "file": "/assets/cars/ferrari-458/model.glb",
-  "source": "https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb",
-  "creatorPage": "https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6",
-  "license": "CC BY 4.0",
-  "licenseRecord": "https://github.com/mrdoob/three.js/issues/23089",
-  "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
-  "attribution": "Ferrari 458 Italia by vicent091036 via Three.js. Runtime adaptations include physics rigging, paint, lights and glass.",
-  "status": "bundled"
-}, {
-  "name": "2009 Bugatti Veyron 16.4",
-  "author": "OUTPISTON",
-  "file": "/assets/cars/bugatti-veyron/model.glb",
-  "source": "https://sketchfab.com/3d-models/2009-bugatti-veyron-164-788f343552ac449a9e92611eacd4758f",
-  "creatorPage": "https://sketchfab.com/outpiston",
-  "license": "CC BY-NC-SA 4.0",
-  "licenseURL": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
-  "attribution": "2009 Bugatti Veyron 16.4 by OUTPISTON (https://sketchfab.com/outpiston), licensed under CC BY-NC-SA 4.0. Runtime adaptations include wheel rigging, paint, lights and glass.",
-  "status": "bundled"
-}, {
-  "name": "Aston Martin DB10",
-  "author": "vecarz",
-  "file": "/assets/cars/aston-martin-db10/model.glb",
-  "source": "https://sketchfab.com/3d-models/aston-martin-db10-wwwvecarzcom-496964600324421495876955e1a13989",
-  "creatorPage": "https://sketchfab.com/heynic",
-  "license": "CC BY-NC 4.0",
-  "licenseURL": "https://creativecommons.org/licenses/by-nc/4.0/",
-  "attribution": "Aston Martin DB10 by vecarz (https://sketchfab.com/heynic), licensed under CC BY-NC 4.0. Runtime adaptations include wheel rigging, paint, lights and glass.",
-  "status": "bundled"
-}, {
-  "name": "BMW M3 G80",
-  "author": "Nieve5677",
-  "file": "/assets/cars/bmw-m3-g80/model.glb",
-  "source": "https://sketchfab.com/3d-models/bmw-m3-g80-f505ef3d13a249989dae2100c6ded5d4",
-  "creatorPage": "https://sketchfab.com/niev",
-  "license": "CC BY 4.0",
-  "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
-  "attribution": "BMW M3 G80 by Nieve5677 (https://sketchfab.com/niev), licensed under CC BY 4.0. Runtime adaptations include axle-mesh splitting, wheel rigging, paint, lights and glass.",
-  "status": "bundled"
-}]
+[
+  {
+    "name": "Ferrari 458 Italia",
+    "author": "vicent091036",
+    "file": "/assets/cars/ferrari-458/model.glb",
+    "source": "https://github.com/mrdoob/three.js/blob/dev/examples/models/gltf/ferrari.glb",
+    "creatorPage": "https://sketchfab.com/models/57bf6cc56931426e87494f554df1dab6",
+    "license": "CC BY 4.0",
+    "licenseRecord": "https://github.com/mrdoob/three.js/issues/23089",
+    "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "Ferrari 458 Italia by vicent091036 via Three.js. Runtime adaptations include physics rigging, paint, lights and glass.",
+    "status": "bundled"
+  },
+  {
+    "name": "2009 Bugatti Veyron 16.4",
+    "author": "OUTPISTON",
+    "file": "/assets/cars/bugatti-veyron/model.glb",
+    "source": "https://sketchfab.com/3d-models/2009-bugatti-veyron-164-788f343552ac449a9e92611eacd4758f",
+    "creatorPage": "https://sketchfab.com/outpiston",
+    "license": "CC BY-NC-SA 4.0",
+    "licenseURL": "https://creativecommons.org/licenses/by-nc-sa/4.0/",
+    "attribution": "2009 Bugatti Veyron 16.4 by OUTPISTON (https://sketchfab.com/outpiston), licensed under CC BY-NC-SA 4.0. Runtime adaptations include wheel rigging, paint, lights and glass. Offline geometry compressed with Draco and textures encoded as WebP, up to 1024 pixels.",
+    "status": "bundled",
+    "sha256": "0448f9f721d3d2f282f3b196dded8b032db9275499dd1ba04becc41cab58df43"
+  },
+  {
+    "name": "Aston Martin DB10",
+    "author": "vecarz",
+    "file": "/assets/cars/aston-martin-db10/model.glb",
+    "source": "https://sketchfab.com/3d-models/aston-martin-db10-wwwvecarzcom-496964600324421495876955e1a13989",
+    "creatorPage": "https://sketchfab.com/heynic",
+    "license": "CC BY-NC 4.0",
+    "licenseURL": "https://creativecommons.org/licenses/by-nc/4.0/",
+    "attribution": "Aston Martin DB10 by vecarz (https://sketchfab.com/heynic), licensed under CC BY-NC 4.0. Runtime adaptations include wheel rigging, paint, lights and glass. Offline geometry compressed with Draco and textures encoded as WebP, up to 1024 pixels.",
+    "status": "bundled",
+    "sha256": "98151002a040c087c50f63cc67878e16abe057a8d65c36f5c776074edaf4b36a"
+  },
+  {
+    "name": "BMW M3 G80",
+    "author": "Nieve5677",
+    "file": "/assets/cars/bmw-m3-g80/model.glb",
+    "source": "https://sketchfab.com/3d-models/bmw-m3-g80-f505ef3d13a249989dae2100c6ded5d4",
+    "creatorPage": "https://sketchfab.com/niev",
+    "license": "CC BY 4.0",
+    "licenseURL": "https://creativecommons.org/licenses/by/4.0/",
+    "attribution": "BMW M3 G80 by Nieve5677 (https://sketchfab.com/niev), licensed under CC BY 4.0. Runtime adaptations include axle-mesh splitting, wheel rigging, paint, lights and glass. Offline geometry compressed with Draco.",
+    "status": "bundled",
+    "sha256": "ee0d7e3be5c8bd3496d6b85881a11f56fea8c270602fab52720dc1b64890c7a8"
+  }
+]

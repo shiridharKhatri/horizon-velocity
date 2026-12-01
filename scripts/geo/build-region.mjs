@@ -118,11 +118,13 @@ for (const f of polys('water')) {
 
 // Roads: densify, smooth the height profile along the road, then flatten the terrain
 // under the carriageway and blend it into the verge.
-const WIDTH = { primary: 9, primary_link: 7, secondary: 8, secondary_link: 6.5, tertiary: 7, tertiary_link: 6, trunk: 10,
+const WIDTH = {
+  primary: 9, primary_link: 7, secondary: 8, secondary_link: 6.5, tertiary: 7, tertiary_link: 6, trunk: 10,
   unclassified: 5.5, residential: 5, living_street: 4.5, service: 3.8, track: 3.2, road: 5,
   // Lanes mapped as footways and paths: Lakeside's narrow gullies between houses (motorbikes
   // use them), and hill trails. Without them mapped roads appeared to stop dead.
-  pedestrian: 4, footway: 2.6, cycleway: 2.4, path: 2.2 }
+  pedestrian: 4, footway: 2.6, cycleway: 2.4, path: 2.2
+}
 const PAVED = new Set(['asphalt', 'paved', 'concrete', 'concrete:plates', 'concrete:lanes', 'paving_stones', 'sett', 'chipseal'])
 const LOOSE = new Set(['dirt', 'unpaved', 'gravel', 'fine_gravel', 'ground', 'compacted', 'earth', 'mud', 'sand', 'pebblestone'])
 function surfaceOf(tags) {
@@ -243,6 +245,66 @@ for (const r of roads) {
   const base = Array.from({ length: n }, (_, k) => sampleGrid(height, r.flat[2 * k], r.flat[2 * k + 1]))
   r.profile = base.map((_, k) => { let s = 0, c = 0; for (let o = -10; o <= 10; o++) { const v = base[k + o]; if (v !== undefined) { s += v; c++ } } return s / c })
 }
+// Road class, for deciding which road sets the height where two meet or run side by side.
+const RANK = kind => ({ trunk: 6, primary: 5, primary_link: 5, secondary: 4, secondary_link: 4, tertiary: 3, tertiary_link: 3,
+  unclassified: 2, residential: 2, living_street: 2, road: 2, service: 1, track: 1 })[kind] ?? 0 // 0: footways, paths
+// Pass 1b: roads that run side by side must agree on their height. A dual carriageway is
+// mapped as two one-way roads ~9 m apart, each smoothed from its own DEM samples: on Baidam
+// Road they came out a metre apart, and the 5 m terrain grid between them mixed the two,
+// leaving 20-40 cm steps along both. Hairpins (two legs of one road metres apart) had the
+// same problem, worse. Each road point becomes a Gaussian-weighted mean (sigma 5 m, within
+// 14 m) of every road point near it, from any road, ignoring points more than 4 m above or
+// below it (a road passing over or far above another stays separate). Lanes (footways,
+// paths) and bridges are left out; lanes conform to roads at junctions in pass 2.
+{
+  const LANES = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
+  const field = roads.filter(r => !r.bridge && !LANES.has(r.kind))
+  const CELL = 14, SIGMA2 = 2 * 5 * 5, grid = new Map()
+  for (const r of field) for (let k = 0; k < r.profile.length; k++) {
+    const key = Math.floor(r.flat[2 * k] / CELL) + ',' + Math.floor(r.flat[2 * k + 1] / CELL)
+    if (!grid.has(key)) grid.set(key, [])
+    grid.get(key).push([r, k])
+  }
+  let moved = 0
+  for (let pass = 0; pass < 3; pass++) {
+    const next = new Map(field.map(r => [r, r.profile.slice()]))
+    for (const r of field) for (let k = 0; k < r.profile.length; k++) {
+      const x = r.flat[2 * k], z = r.flat[2 * k + 1], h = r.profile[k], ci = Math.floor(x / CELL), cj = Math.floor(z / CELL)
+      let s = 0, w = 0
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) for (const [o, m] of grid.get((ci + di) + ',' + (cj + dj)) ?? []) {
+        const d2 = (o.flat[2 * m] - x) ** 2 + (o.flat[2 * m + 1] - z) ** 2, oh = o.profile[m]
+        if (d2 > CELL * CELL || (d2 > 0.01 && Math.abs(oh - h) > 4)) continue // the same node: always
+        const wt = Math.exp(-d2 / SIGMA2)
+        s += oh * wt; w += wt
+      }
+      next.get(r)[k] = s / w
+    }
+    for (const r of field) { const n = next.get(r); for (let k = 0; k < n.length; k++) moved = Math.max(moved, Math.abs(n[k] - r.profile[k])); r.profile = n }
+  }
+  log(`road surface field: ${field.length} roads blended (largest change ${moved.toFixed(2)} m)`)
+  // Then a minor road whose carriageway lies within two grid cells of a bigger road's takes
+  // that road's height (a service lane 8 m beside Lakeside Marg sat 1 m below it: the cells
+  // between them stepped), fading back to its own over the next two cells.
+  let conformed = 0
+  for (const r of field) for (let k = 0; k < r.profile.length; k++) {
+    const x = r.flat[2 * k], z = r.flat[2 * k + 1], ci = Math.floor(x / CELL), cj = Math.floor(z / CELL), rank = RANK(r.kind)
+    let best = null
+    for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) for (const [o, m] of grid.get((ci + di) + ',' + (cj + dj)) ?? []) {
+      if (RANK(o.kind) <= rank || m + 1 >= o.profile.length) continue
+      const ax = o.flat[2 * m], az = o.flat[2 * m + 1], dx = o.flat[2 * m + 2] - ax, dz = o.flat[2 * m + 3] - az
+      const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz || 1)))
+      const d = Math.hypot(x - ax - dx * t, z - az - dz * t), h = o.profile[m] + (o.profile[m + 1] - o.profile[m]) * t
+      const gap = d - (o.width + r.width) / 2
+      if (Math.abs(h - r.profile[k]) > 4 || (best && gap >= best.gap)) continue
+      best = { gap, h }
+    }
+    if (!best || best.gap > 4 * res) continue
+    const w = 1 - smooth(2 * res, 4 * res, best.gap)
+    r.profile[k] += (best.h - r.profile[k]) * w
+    conformed++
+  }
+  log(`minor road points fitted to a bigger road beside them: ${conformed}`)
+}
 // Pass 2: junctions. Roads that share an OSM node must agree on its height; separately
 // smoothed profiles could differ by metres on a hillside, leaving a step where they meet.
 // Each shared node gets the mean height, and each road's profile is corrected toward its
@@ -254,14 +316,45 @@ for (const r of roads) for (let k = 0; k < r.flat.length / 2; k++) {
   if (!shared.has(key)) shared.set(key, [])
   shared.get(key).push([r, k])
 }
+// Pass 2a: fair the road network as one graph. Every OSM node is one height shared by all
+// the roads through it, smoothed toward its neighbours along those roads (Laplacian, 30
+// passes, about +-15 m). Smoothing each road separately with its junctions pinned left
+// kinks at the pins, and two junctions 3 m apart pinned 5 m apart (a hill road at a cliff
+// edge) made a step. A node takes its neighbours from the highest class of road through it,
+// so a service drive does not bend a main road. Footways/paths and bridges are left out;
+// pass 2 below fits them to the roads they join.
+{
+  const nodes = new Map()
+  const graphed = roads.filter(r => !r.bridge && RANK(r.kind) > 0)
+  for (const r of graphed) for (let k = 0; k < r.profile.length; k++) {
+    const key = nodeKey(r.flat[2 * k], r.flat[2 * k + 1])
+    let node = nodes.get(key)
+    if (!node) nodes.set(key, node = { rank: 0, sum: 0, count: 0, nbrs: [] })
+    const rank = RANK(r.kind)
+    if (rank > node.rank) Object.assign(node, { rank, sum: 0, count: 0, nbrs: [] })
+    if (rank < node.rank) continue
+    node.sum += r.profile[k]; node.count++
+    for (const o of [k - 1, k + 1]) if (o >= 0 && o < r.profile.length) node.nbrs.push(nodeKey(r.flat[2 * o], r.flat[2 * o + 1]))
+  }
+  for (const node of nodes.values()) { node.h = node.sum / node.count; node.nbrs = node.nbrs.map(key => nodes.get(key)) }
+  const list = [...nodes.values()]
+  for (let it = 0; it < 30; it++) {
+    for (const node of list) node.next = node.nbrs.length ? (node.h + node.nbrs.reduce((s, o) => s + o.h, 0) / node.nbrs.length) / 2 : node.h
+    for (const node of list) node.h = node.next
+  }
+  for (const r of graphed) for (let k = 0; k < r.profile.length; k++) r.profile[k] = nodes.get(nodeKey(r.flat[2 * k], r.flat[2 * k + 1])).h
+  log(`road graph faired: ${list.length} nodes`)
+}
 let junctions = 0, worstGap = 0
 for (const users of shared.values()) {
   if (new Set(users.map(u => u[0])).size < 2) continue
   junctions++
   // Roads set the height; footways and paths that join them conform (a footway's own DEM
   // profile pulled Lakeside Road into a 28 cm bump where one joins it).
-  const lanes = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
-  const leaders = users.some(([r]) => !lanes.has(r.kind)) ? users.filter(([r]) => !lanes.has(r.kind)) : users
+  // The same goes up the hierarchy: a service drive or track meeting a main road takes the
+  // main road's height (averaging them bent the main road by up to 5 m at a junction).
+  const top = Math.max(...users.map(([r]) => RANK(r.kind)))
+  const leaders = users.filter(([r]) => RANK(r.kind) === top)
   const mean = leaders.reduce((s, [r, k]) => s + r.profile[k], 0) / leaders.length
   for (const [r, k] of users) { worstGap = Math.max(worstGap, Math.abs(r.profile[k] - mean)); (r.anchors ??= []).push([k, mean - r.profile[k]]) }
 }
@@ -290,6 +383,7 @@ for (const r of roads) if (r.bridge) { const n = r.profile.length; for (let k = 
 // shape ground no road has shaped, so a footway beside a road cannot leave a lip in it.
 const LANE = new Set(['footway', 'path', 'pedestrian', 'cycleway'])
 const byRoad = new Uint8Array(N * N)
+let dried = 0
 roads.sort((a, b) => LANE.has(a.kind) - LANE.has(b.kind))
 for (const r of roads) {
   const lane = LANE.has(r.kind)
@@ -317,6 +411,10 @@ for (const r of roads) {
         if (lane && byRoad[idx]) continue
         if (w > weight[idx] || (w === weight[idx] && d < centreDist[idx])) { weight[idx] = w; target[idx] = roadH; centreDist[idx] = d; if (!lane) byRoad[idx] = 1 }
         if (d < halfW && mask[idx] !== MASK.water) mask[idx] = MASK.road
+        // A carriageway is never lake: where an OSM lake outline overlaps a road, the shore
+        // shaping below carved the road's outer half down into the lakebed (a 25 m drop in
+        // the middle of a hill road north of Phewa).
+        if (!lane && d <= flat && lakeOf[idx] >= 0) { lakeOf[idx] = -1; mask[idx] = d < halfW ? MASK.road : 0; dried++ }
       }
   }
 }
@@ -328,7 +426,10 @@ let banked = 0
 for (let k = 0; k < N * N; k++) {
   // Water cells too: a lake bed lowered beside a road otherwise left a sheer drop; capping it
   // gives a sloping shore that emerges from the water.
-  if (!Number.isFinite(edgeDist[k])) continue
+  // Fully levelled road cells keep their road's height: inside two overlapping carriageways
+  // the edge record belongs to whichever road came first, not the nearest, and capping to it
+  // undid the levelling at junctions and between parallel roads.
+  if (!Number.isFinite(edgeDist[k]) || weight[k] >= 1) continue
   const allowed = BANK_SLOPE * Math.max(0, edgeDist[k] - SHOULDER), road = edgeHeight[k] - 0.06
   const capped = Math.min(road + allowed, Math.max(road - allowed, height[k]))
   if (Math.abs(capped - height[k]) > 0.01) { height[k] = capped; banked++ }
@@ -410,7 +511,7 @@ function shapeShores() {
         const dEdge = distToLake(li, -half + (k % N) * res, -half + ((k / N) | 0) * res)
         h = Math.min(h, lvl - Math.min(3, 0.1 + dEdge * 0.28))
       }
-    } else if (mask[k] === MASK.road) {
+    } else if (mask[k] === MASK.road || weight[k] >= 1) { // carriageway and its levelled verge
       h = Math.max(h, lvl + 0.15)
     } else {
       const dEdge = distToLake(li, -half + (k % N) * res, -half + ((k / N) | 0) * res)
@@ -422,16 +523,17 @@ function shapeShores() {
   }
   return shaped
 }
+if (process.env.ROAD_DEBUG) writeFileSync(process.env.ROAD_DEBUG, JSON.stringify(roads.map(r => ({ name: r.name, kind: r.kind, width: r.width, bridge: r.bridge, flat: Array.from(r.flat), profile: r.profile }))))
 const shoreShaped = shapeShores()
 // Re-apply road bank limits on land cells so a shore cap never steepens a road verge.
 for (let k = 0; k < N * N; k++) {
-  if (lakeOf[k] >= 0 || !Number.isFinite(edgeDist[k])) continue
+  if (lakeOf[k] >= 0 || !Number.isFinite(edgeDist[k]) || weight[k] >= 1) continue
   const allowed = BANK_SLOPE * Math.max(0, edgeDist[k] - SHOULDER), road = edgeHeight[k] - 0.06
   const capped = Math.min(road + allowed, Math.max(road - allowed, height[k]))
   if (Math.abs(capped - height[k]) > 0.01) height[k] = capped
 }
 log(`shore points shaped: ${shoreShaped}`)
-log(`roads: ${roads.length}, bank cells reshaped: ${banked}, terraced cells: ${terraced}, lakes: ${lakes.map(l => `${l.name} @ ${l.level} m`).join(', ')}`)
+log(`roads: ${roads.length}, lake cells under roads made dry: ${dried}, bank cells reshaped: ${banked}, terraced cells: ${terraced}, lakes: ${lakes.map(l => `${l.name} @ ${l.level} m`).join(', ')}`)
 
 // Buildings: extruded footprints standing on the lowest ground under them, walls
 // continuing down so no side floats. Heights from OSM where tagged, else approximated.
@@ -752,23 +854,25 @@ const chunkAt = (x, z) => { const [cx, cz] = chunkOf(x, z); return chunks[cz * c
 // the runtime clips the carriageway to the tile's actual DEM triangles.
 for (const r of roads) {
   const runs = new Map(), n = r.flat.length / 2
-  const point = k => r.flat.slice(2*k, 2*k+2).map(v => +v.toFixed(2))
-  for (let k = 0; k < n-1; k++) {
-    const a = point(k), b = point(k+1), w = r.width / 2
-    const [loX,loZ] = chunkOf(Math.min(a[0],b[0])-w, Math.min(a[1],b[1])-w)
-    const [hiX,hiZ] = chunkOf(Math.max(a[0],b[0])+w, Math.max(a[1],b[1])+w)
-    if (!inside((a[0]+b[0])/2,(a[1]+b[1])/2,w+4)) continue
+  const point = k => r.flat.slice(2 * k, 2 * k + 2).map(v => +v.toFixed(2))
+  for (let k = 0; k < n - 1; k++) {
+    const a = point(k), b = point(k + 1), w = r.width / 2
+    const [loX, loZ] = chunkOf(Math.min(a[0], b[0]) - w, Math.min(a[1], b[1]) - w)
+    const [hiX, hiZ] = chunkOf(Math.max(a[0], b[0]) + w, Math.max(a[1], b[1]) + w)
+    if (!inside((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, w + 4)) continue
     for (let cz = loZ; cz <= hiZ; cz++) for (let cx = loX; cx <= hiX; cx++) {
-      const c = chunks[cz*chunksPerSide+cx]
+      const c = chunks[cz * chunksPerSide + cx]
       let run = runs.get(c)
       if (!run || run.start + run.pts.length / 2 - 1 !== k) {
-        run = { kind: r.kind, surface: r.surface, width: r.width, bridge: r.bridge, name: r.name,
-          start: k, before: k ? point(k-1) : undefined, pts: a.slice(), hs: r.bridge ? [+r.profile[k].toFixed(2)] : undefined }
+        run = {
+          kind: r.kind, surface: r.surface, width: r.width, bridge: r.bridge, name: r.name,
+          start: k, before: k ? point(k - 1) : undefined, pts: a.slice(), hs: r.bridge ? [+r.profile[k].toFixed(2)] : undefined
+        }
         runs.set(c, run); c.roads.push(run)
       }
-      run.after = k+2 < n ? point(k+2) : undefined
+      run.after = k + 2 < n ? point(k + 2) : undefined
       run.pts.push(...b)
-      if (r.bridge) run.hs.push(+r.profile[k+1].toFixed(2))
+      if (r.bridge) run.hs.push(+r.profile[k + 1].toFixed(2))
     }
   }
 }
@@ -793,6 +897,98 @@ for (let j = 0; j < rows; j++) for (let i = 0; i < cols; i++) distant[j * cols +
 writeFileSync(`${out}/distant.bin`, Buffer.from(distant.buffer))
 log(`distant terrain ${cols}×${rows}, highest ${Math.max(...distant).toFixed(0)} m`)
 
+// --- race circuit on real roads -------------------------------------------------------
+// A closed loop through `circuit.via` waypoints: shortest paths over the road graph (car
+// roads only), each leg avoiding streets already used so the result is a true loop, lightly
+// rounded at junctions and resampled every 4 m with heights from the shaped terrain.
+function buildCircuit(spec) {
+  const key = (x, z) => x.toFixed(1) + ',' + z.toFixed(1)
+  const nodes = new Map(), adj = []
+  const node = (x, z) => {
+    const k = key(x, z)
+    if (!nodes.has(k)) { nodes.set(k, nodes.size); adj.push([]) }
+    return nodes.get(k)
+  }
+  const pos = []
+  for (const r of roads) {
+    if (LANE.has(r.kind) || r.kind === 'track' || r.bridge || r.width < 4.5) continue
+    let prev = null
+    for (let i = 0; i < r.flat.length; i += 2) {
+      const x = r.flat[i], z = r.flat[i + 1], id = node(x, z)
+      pos[id] = [x, z]
+      if (prev !== null && prev !== id) {
+        const len = Math.hypot(x - pos[prev][0], z - pos[prev][1])
+        adj[prev].push([id, len, r.width]); adj[id].push([prev, len, r.width])
+      }
+      prev = id
+    }
+  }
+  const nearest = ([x, z]) => {
+    let best = -1, d = Infinity
+    pos.forEach((p, i) => { const e = Math.hypot(p[0] - x, p[1] - z); if (e < d) { d = e; best = i } })
+    return best
+  }
+  const used = new Set(), edgeKey = (a, b) => a < b ? a + ':' + b : b + ':' + a
+  function path(from, to) {
+    const dist = new Float64Array(pos.length).fill(Infinity), back = new Int32Array(pos.length).fill(-1)
+    dist[from] = 0
+    const open = [[0, from]]
+    while (open.length) {
+      let bi = 0
+      for (let i = 1; i < open.length; i++) if (open[i][0] < open[bi][0]) bi = i
+      const [d, u] = open.splice(bi, 1)[0]
+      if (u === to) break
+      if (d > dist[u]) continue
+      for (const [v, len, w] of adj[u]) {
+        // Reused streets cost far more; narrow ones a little more.
+        const cost = len * (used.has(edgeKey(u, v)) ? 40 : 1) * (w < 6 ? 1.3 : 1)
+        if (d + cost < dist[v]) { dist[v] = d + cost; back[v] = u; open.push([dist[v], v]) }
+      }
+    }
+    if (back[to] === -1 && from !== to) throw new Error('circuit waypoint unreachable: ' + pos[to])
+    const out = []
+    for (let v = to; v !== -1; v = back[v]) out.push(v)
+    out.reverse()
+    for (let i = 1; i < out.length; i++) used.add(edgeKey(out[i - 1], out[i]))
+    return out
+  }
+  const stops = spec.via.map(nearest)
+  let ids = [stops[0]]
+  for (let i = 0; i < stops.length; i++) {
+    const leg = path(stops[i], stops[(i + 1) % stops.length])
+    let len = 0
+    for (let k = 1; k < leg.length; k++) len += Math.hypot(pos[leg[k]][0] - pos[leg[k - 1]][0], pos[leg[k]][1] - pos[leg[k - 1]][1])
+    if (process.env.CIRCUIT_DEBUG) log(`  leg ${i}: ${pos[stops[i]].map(Math.round)} -> ${pos[stops[(i + 1) % stops.length]].map(Math.round)}, ${Math.round(len)} m, ${leg.length} nodes`)
+    ids = ids.concat(leg.slice(1))
+  }
+  let pts = ids.slice(0, -1).map((i) => pos[i])
+  // Round corners (two Chaikin passes), then resample every 4 m.
+  for (let pass = 0; pass < 2; pass++) {
+    const next = []
+    for (let i = 0; i < pts.length; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length]
+      next.push([a[0] * 0.75 + b[0] * 0.25, a[1] * 0.75 + b[1] * 0.25], [a[0] * 0.25 + b[0] * 0.75, a[1] * 0.25 + b[1] * 0.75])
+    }
+    pts = next
+  }
+  const route = []
+  let carry = 0
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i], b = pts[(i + 1) % pts.length], len = Math.hypot(b[0] - a[0], b[1] - a[1])
+    for (let t = carry; t < len; t += 4) {
+      const x = a[0] + (b[0] - a[0]) * t / len, z = a[1] + (b[1] - a[1]) * t / len
+      route.push({ x: +x.toFixed(2), y: +sampleGrid(height, x, z).toFixed(2), z: +z.toFixed(2) })
+    }
+    carry = (carry - len) % 4; if (carry < 0) carry += 4
+  }
+  route.push({ ...route[0] }) // closed, like the procedural circuit's route
+  let length = 0
+  for (let i = 1; i < route.length; i++) length += Math.hypot(route[i].x - route[i - 1].x, route[i].z - route[i - 1].z)
+  log(`circuit "${spec.name}": ${route.length} points, ${Math.round(length)} m, through ${spec.via.length} waypoints`)
+  return { name: spec.name, length: Math.round(length), route }
+}
+const circuit = region.circuit ? buildCircuit(region.circuit) : null
+
 // --- spawn: on Lakeside if mapped, otherwise the longest main road near the centre ---
 const candidates = roads.filter(r => ['primary', 'secondary', 'tertiary', 'unclassified', 'residential'].includes(r.kind) && !r.bridge)
 const lakeside = candidates.filter(r => /lakeside/i.test(r.name))
@@ -814,6 +1010,7 @@ const manifest = {
   bounds: { southWest: geoOf(-half, half), northEast: geoOf(half, -half) },
   elevation: { min: +minH.toFixed(1), max: +maxH.toFixed(1) },
   spawn: { ...spawn, ...geoOf(spawn.x, spawn.z) },
+  ...(circuit ? { circuit } : {}),
   chunks: chunks.map(c => ({ cx: c.cx, cz: c.cz, file: `chunks/${c.cx}_${c.cz}.json`, roads: c.roads.length, buildings: c.buildings.length, trees: c.trees.length / 4, barriers: c.barriers.length, poles: c.poles.length / 5 })),
   lakes, streams,
   mapRoads: roads.map(r => ({ kind: r.kind, pts: r.flat.filter((_, i) => i % 4 < 2).map(v => +v.toFixed(0)) })),

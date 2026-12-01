@@ -2,6 +2,12 @@
 
 The playable Ferrari 458 Italia is an artist model by vicent091036, distributed by Three.js under CC BY 4.0. The original GLB is bundled unchanged. The game changes materials, scale, orientation, suspension and wheel animation at runtime. Handling values are fictional. See the [distributor’s license inventory](https://github.com/mrdoob/three.js/issues/23089), [artist credit](https://threejs.org/examples/webgl_materials_car.html) and [license](https://creativecommons.org/licenses/by/4.0/).
 
+## Optimized vehicle downloads
+
+The BMW M3 G80, Aston Martin DB10 and Bugatti Veyron are shipped with Meshopt geometry compression. The pack preserved the named nodes, materials and vertex attributes used by the wheel, lighting and damage code. Eligible Aston Martin and Bugatti textures use lossless WebP with a 1024-pixel dimension cap. Source attribution, license terms and packed-file hashes are recorded in the car manifest. The Ferrari retains its original Draco asset.
+
+For geometry packing, use gltfpack 1.3 with `-c -noq -kn -km -ke -kv`. Validate each result in the garage before replacing its bundled GLB. [gltfpack documentation](https://meshoptimizer.org/gltf/)
+
 ## Inspect a vehicle
 
 Run `node scripts/inspect-car.mjs public/assets/cars/ferrari-458/model.glb` from the project root. The inspector reads glTF 2.0 JSON or GLB, validates GLB length, traverses scene transforms and reports accessor bounds, triangle count, materials, images and possible wheel names. For the bundled model it reports 358,788 triangles and conservative transformed bounds of 2.26 × 1.24 × 4.53 meters. Its Draco-compressed mesh data and material colors fit in 1.61 MiB. Exterior, interior, steering wheel and four wheel assemblies are present. Brake geometry belongs to the artist's wheel assemblies.

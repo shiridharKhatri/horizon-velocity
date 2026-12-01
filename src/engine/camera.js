@@ -33,7 +33,7 @@ export function createCameraRig(camera, options = {}) {
     },
     /** Brief jolt after a crash; amount in metres, decays quickly. */
     shake(amount) { shake = Math.min(0.35, shake + amount) },
-    update(dt, pose, { mode, view, orbit, zoom, tilt = 0.9, groundAt, clip, reducedMotion = false, cameraDistance = tune.distance, cameraHeight = tune.height, cameraSensitivity = 1 }) {
+    update(dt, pose, { mode, view, orbit, zoom, tilt = 0.9, cockpit = null, groundAt, clip, reducedMotion = false, cameraDistance = tune.distance, cameraHeight = tune.height, cameraSensitivity = 1, boostEffect = 0 }) {
       const p = pose.position, q = pose.quaternion
       forward.set(0, 0, 1).applyQuaternion(q)
       const carYaw = Math.hypot(forward.x, forward.z) > 0.18 ? Math.atan2(forward.x, forward.z) : yaw
@@ -67,7 +67,8 @@ export function createCameraRig(camera, options = {}) {
         target.lerp(look, k)
         fov += (42 - fov) * ease(4, dt)
       } else if (mounts[view]) {
-        const m = mounts[view]
+        // Cockpit: the car's own driver's eye when it knows one (left- or right-hand drive).
+        const m = view === 3 && cockpit ? { eye: cockpit, look: [cockpit[0], cockpit[1] - 0.07, 15] } : mounts[view]
         camera.position.set(...m.eye).applyQuaternion(q).add(p)
         const glance = T.MathUtils.clamp(lookYaw, -1.2, 1.2)
         const tilt = T.MathUtils.clamp(lookPitch, -0.24, 0.35)
@@ -108,7 +109,7 @@ export function createCameraRig(camera, options = {}) {
         // heading, height, distance and field of view are eased, all frame-rate independent.
         camera.position.copy(eye)
         target.copy(look)
-        const wanted = tune.fov + (reducedMotion ? 0 : Math.min(speed, 80) * tune.fovGain)
+        const wanted = tune.fov + (reducedMotion ? 0 : Math.min(speed, 80) * tune.fovGain + boostEffect * 3)
         fov += (wanted - fov) * ease(2.5, dt)
       }
       if (shake > 0.001 && !reducedMotion) {

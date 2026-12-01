@@ -4,10 +4,10 @@ import { controlRanges, drivingDefaults } from './state.js'
 
 const labels = {
   throttle: 'Accelerate', brake: 'Brake / reverse', left: 'Steer left', right: 'Steer right',
-  handbrake: 'Handbrake', camera: 'Camera', reset: 'Recover and repair', fullscreen: 'Fullscreen',
-  lights: 'Headlights', map: 'Map', pause: 'Pause', photo: 'Photo', shiftUp: 'Shift up', shiftDown: 'Shift down'
+  handbrake: 'Handbrake', boost: 'Arcade boost', camera: 'Camera', reset: 'Recover and repair', fullscreen: 'Fullscreen',
+  lights: 'Headlights', map: 'Map', pause: 'Pause', photo: 'Photo', shiftUp: 'Shift up', shiftDown: 'Shift down', item: 'Use race item'
 }
-export const keyLabel = code => code.replace(/^Key|^Digit/, '').replace('Arrow', 'Arrow ')
+export const keyLabel = code => code.replace(/^Key|^Digit/, '').replace('Arrow', 'Arrow ').replace(/^Shift(Left|Right)$/, 'Shift')
 const sliders = { steeringSensitivity: 'Steering sensitivity', smoothing: 'Input smoothing',
   controllerSensitivity: 'Controller sensitivity', cameraDistance: 'Chase distance (m)',
   cameraHeight: 'Chase height (m)', cameraSensitivity: 'Camera response' }
@@ -37,15 +37,15 @@ export function DrivingSettings({prefs, change}) {
   return <>
     <label>Driving difficulty<select value={prefs.drivingMode} onChange={e=>change({drivingMode:e.target.value})}>
       {['Casual','Sport','Simulation'].map(m=><option key={m}>{m}</option>)}</select></label>
-    {Object.entries({assistance:'Driving assistance',automatic:'Automatic transmission',reducedMotion:'Reduced camera motion'}).map(([key,title])=>
+    {Object.entries({assistance:'Driving assistance',automatic:'Automatic transmission',arcadeBoost:'Arcade boost in solo play',reducedMotion:'Reduced camera motion'}).map(([key,title])=>
       <label key={key}>{title}<input type="checkbox" checked={prefs[key]} onChange={e=>change({[key]:e.target.checked})}/></label>)}
     {Object.entries(sliders).map(([name,title])=><RangeSetting key={name} {...{name,title,prefs,change}}/>)}
     <details><summary>Keyboard bindings</summary><p>Select a binding and press its new key. Escape cancels.</p>
       {Object.entries(labels).map(([name,title])=><div className="row" key={name}>{title}
         <button aria-label={'Bind '+title} onClick={()=>{setCapture(name);setNotice('')}} onBlur={()=>setCapture('')}
-          onKeyDown={e=>bind(e,name)}>{capture===name?'Press a key':bindings[name].map(keyLabel).join(' / ')}</button></div>)}
+          onKeyDown={e=>bind(e,name)}>{capture===name?'Press a key':[...new Set(bindings[name].map(keyLabel))].join(' / ')}</button></div>)}
       <p role="status">{notice}</p></details>
-    <p>Gamepad · left stick to steer, triggers to drive and brake, A for handbrake.</p>
+    <p>Gamepad · left stick to steer, triggers to drive and brake, A for handbrake, B for boost.</p>
     <button onClick={()=>{change({...drivingDefaults});setNotice('');setCapture('')}}>Restore driving defaults</button>
   </>
 }
